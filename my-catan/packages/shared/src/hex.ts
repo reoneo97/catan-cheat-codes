@@ -31,6 +31,12 @@ export function cubeKey(c: CubeCoord): string {
   return `${c.q},${c.r},${c.s}`;
 }
 
+/** Inverse of cubeKey. */
+export function parseCubeKey(key: string): CubeCoord {
+  const [q, r, s] = key.split(",").map(Number);
+  return { q, r, s };
+}
+
 export function cubeNeighbors(c: CubeCoord): CubeCoord[] {
   return CUBE_DIRECTIONS.map((d) => cubeAdd(c, d));
 }
@@ -120,6 +126,12 @@ export function edgeVertices(a: CubeCoord, b: CubeCoord): [VertexId, VertexId] {
   return [verts[dirIndex], verts[(dirIndex + 1) % 6]];
 }
 
+/** Returns the two vertex IDs at the ends of an edge ID. */
+export function edgeEndVertices(eid: EdgeId): [VertexId, VertexId] {
+  const [a, b] = edgeHexKeys(eid);
+  return edgeVertices(parseCubeKey(a), parseCubeKey(b));
+}
+
 /**
  * Returns the two hexes sharing an edge (as cube coord strings).
  * Inverse of edgeId.
@@ -127,60 +139,6 @@ export function edgeVertices(a: CubeCoord, b: CubeCoord): [VertexId, VertexId] {
 export function edgeHexKeys(eid: EdgeId): [string, string] {
   const parts = eid.split("||");
   return [parts[0], parts[1]] as [string, string];
-}
-
-// ── Vertex adjacency ──────────────────────────────────────────────────────────
-
-/**
- * Returns all edge IDs adjacent to a vertex.
- * A vertex touches at most 3 edges.
- *
- * We derive this by finding which hex "owns" (is part of) this vertex,
- * then checking which edges of that hex share this vertex.
- */
-export function vertexAdjacentEdges(
-  vertexId: VertexId,
-  allHexCoords: CubeCoord[]
-): EdgeId[] {
-  const edges = new Set<EdgeId>();
-  for (const hex of allHexCoords) {
-    const vIds = hexVertexIds(hex);
-    const vIndex = vIds.indexOf(vertexId);
-    if (vIndex === -1) continue;
-    // This hex touches the vertex at vIndex.
-    // The two edges of this hex that touch vertex vIndex are:
-    // edge towards direction vIndex and edge towards direction (vIndex+5)%6
-    const eIds = hexEdgeIds(hex);
-    edges.add(eIds[vIndex]);
-    edges.add(eIds[(vIndex + 5) % 6]);
-  }
-  return Array.from(edges);
-}
-
-/**
- * Returns all vertex IDs adjacent to a vertex (connected by an edge).
- * A vertex has at most 3 neighbors.
- */
-export function vertexAdjacentVertices(
-  vertexId: VertexId,
-  allHexCoords: CubeCoord[]
-): VertexId[] {
-  const result = new Set<VertexId>();
-  const adjEdges = vertexAdjacentEdges(vertexId, allHexCoords);
-  for (const eid of adjEdges) {
-    const [h1Key, h2Key] = edgeHexKeys(eid);
-    const h1 = keyToCoord(h1Key);
-    const h2 = keyToCoord(h2Key);
-    const [v1, v2] = edgeVertices(h1, h2);
-    if (v1 !== vertexId) result.add(v1);
-    if (v2 !== vertexId) result.add(v2);
-  }
-  return Array.from(result);
-}
-
-function keyToCoord(key: string): CubeCoord {
-  const [q, r, s] = key.split(",").map(Number);
-  return { q, r, s };
 }
 
 // ── SVG pixel positions (pointy-top) ──────────────────────────────────────────
@@ -211,21 +169,3 @@ export function hexCornerPixel(
     y: hexCenter.y + size * Math.sin(angleRad),
   };
 }
-
-// ── Standard board hex coordinates ───────────────────────────────────────────
-
-/**
- * The 19 land hex cube coordinates for the standard Catan board.
- */
-export const STANDARD_LAND_HEXES: CubeCoord[] = [
-  // Row 0 (3 hexes)
-  { q: 0, r: -2, s: 2 }, { q: 1, r: -2, s: 1 }, { q: 2, r: -2, s: 0 },
-  // Row 1 (4 hexes)
-  { q: -1, r: -1, s: 2 }, { q: 0, r: -1, s: 1 }, { q: 1, r: -1, s: 0 }, { q: 2, r: -1, s: -1 },
-  // Row 2 (5 hexes — center row)
-  { q: -2, r: 0, s: 2 }, { q: -1, r: 0, s: 1 }, { q: 0, r: 0, s: 0 }, { q: 1, r: 0, s: -1 }, { q: 2, r: 0, s: -2 },
-  // Row 3 (4 hexes)
-  { q: -2, r: 1, s: 1 }, { q: -1, r: 1, s: 0 }, { q: 0, r: 1, s: -1 }, { q: 1, r: 1, s: -2 },
-  // Row 4 (3 hexes)
-  { q: -2, r: 2, s: 0 }, { q: -1, r: 2, s: -1 }, { q: 0, r: 2, s: -2 },
-];

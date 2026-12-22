@@ -2,7 +2,7 @@
 
 A Chrome extension that tracks resources gained by each player while playing on [colonist.io](https://colonist.io). It reads the game log in real time and displays a running tally in a popup.
 
-![Resource tracker popup showing per-player wood, brick, wheat, ore, sheep counts](docs/preview.png)
+This repository also contains [`my-catan/`](my-catan/README.md), a separate multiplayer Catan game.
 
 ## Installation (no build required)
 

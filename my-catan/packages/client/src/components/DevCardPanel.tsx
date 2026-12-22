@@ -1,20 +1,13 @@
 import React, { useState } from "react";
 import type { ClientGameState, DevCardType, ResourceType } from "@hexlands/shared";
-import { RESOURCE_TYPES, hexVertexIds } from "@hexlands/shared";
+import { RESOURCE_TYPES, robberNeighbors } from "@hexlands/shared";
 import { useGameStore } from "../store.js";
+import { PLAYER_COLOR, RESOURCE_EMOJI } from "../theme.js";
 
 // ── Shared constants ──────────────────────────────────────────────────────────
 
-const EMOJI: Record<ResourceType, string> = {
-  wood: "🌲", brick: "🧱", wheat: "🌾", ore: "⛰️", sheep: "🐑",
-};
-
 const RESOURCE_LABEL: Record<ResourceType, string> = {
   wood: "Wood", brick: "Brick", wheat: "Wheat", ore: "Ore", sheep: "Sheep",
-};
-
-const PLAYER_COLOR: Record<string, string> = {
-  red: "#e74c3c", blue: "#2980b9", green: "#27ae60", orange: "#e67e22",
 };
 
 const DEV_LABEL: Record<DevCardType, string> = {
@@ -165,7 +158,7 @@ function DiscardPanel({ state }: { state: ClientGameState }) {
                 borderRadius: 6, padding: "3px 5px",
               }}
             >
-              <span style={{ fontSize: 16 }}>{EMOJI[r]}</span>
+              <span style={{ fontSize: 16 }}>{RESOURCE_EMOJI[r]}</span>
               <button style={btnStyle(disc > 0)} onClick={() => change(r, -1)} disabled={disc <= 0}>−</button>
               <span style={{ fontSize: 12, fontWeight: "bold", minWidth: 14, textAlign: "center", color: disc > 0 ? "#e74c3c" : "#444" }}>
                 {disc}
@@ -216,17 +209,8 @@ function StealPanel({ state }: { state: ClientGameState }) {
   const { sendAction } = useGameStore();
   const myId = state.myPlayerId;
 
-  const robberTile = state.board.tiles.find((t) => t.hasRobber);
-  if (!robberTile) return null;
-
-  const adjVertices = hexVertexIds(robberTile.coord);
-  const victimIds = new Set<string>();
-  for (const vid of adjVertices) {
-    const building = state.board.buildings[vid];
-    if (building && building.playerId !== myId) victimIds.add(building.playerId);
-  }
-
-  const victims = state.players.filter((p) => victimIds.has(p.id));
+  const victimIds = robberNeighbors(state, myId);
+  const victims = state.players.filter((p) => victimIds.includes(p.id) && p.resourceCount > 0);
   if (victims.length === 0) return null;
 
   return (
@@ -262,8 +246,8 @@ function DevCardHand({ state }: { state: ClientGameState }) {
   const [monoRes, setMonoRes] = useState<ResourceType | null>(null);
 
   const phase = state.turnPhase;
-  const canPlayKnight = phase === "preRoll" || phase === "postRoll";
-  const canPlayOther = phase === "postRoll";
+  // One card per turn, before or after rolling
+  const canPlayCard = (phase === "preRoll" || phase === "postRoll") && !state.devCardPlayedThisTurn;
 
   // Group playable cards by type
   const counts = me.devCards.reduce<Partial<Record<DevCardType, number>>>((acc, c) => {
@@ -296,12 +280,14 @@ function DevCardHand({ state }: { state: ClientGameState }) {
       <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginBottom: pending ? 10 : 0 }}>
         {(Object.entries(counts) as [DevCardType, number][]).map(([card, count]) => {
           const isVP = card === "victoryPoint";
-          const canPlay = !isVP && (card === "knight" ? canPlayKnight : canPlayOther);
+          const canPlay = !isVP && canPlayCard;
           return (
             <button
               key={card}
               disabled={!canPlay}
-              title={isVP ? "Counted automatically toward your score" : undefined}
+              title={isVP
+                ? "Counted automatically toward your score"
+                : state.devCardPlayedThisTurn ? "Only one development card per turn" : undefined}
               onClick={() => {
                 if (card === "knight") { sendAction({ type: "playKnight" }); return; }
                 if (card === "roadBuilding") { sendAction({ type: "playRoadBuilding" }); return; }
@@ -354,7 +340,7 @@ function DevCardHand({ state }: { state: ClientGameState }) {
           <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginBottom: 8 }}>
             {RESOURCE_TYPES.map((r) => (
               <button key={`r1-${r}`} style={chipStyle(yopRes1 === r)} onClick={() => setYopRes1(r === yopRes1 ? null : r)}>
-                {EMOJI[r]}
+                {RESOURCE_EMOJI[r]}
               </button>
             ))}
           </div>
@@ -362,7 +348,7 @@ function DevCardHand({ state }: { state: ClientGameState }) {
           <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginBottom: 8 }}>
             {RESOURCE_TYPES.map((r) => (
               <button key={`r2-${r}`} style={chipStyle(yopRes2 === r)} onClick={() => setYopRes2(r === yopRes2 ? null : r)}>
-                {EMOJI[r]}
+                {RESOURCE_EMOJI[r]}
               </button>
             ))}
           </div>
@@ -373,7 +359,7 @@ function DevCardHand({ state }: { state: ClientGameState }) {
               style={{ flex: 1, background: "#f0c040", color: "#1a1a1a", display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }}
             >
               <YearOfPlentyIcon size={15} />
-              Take {yopRes1 ? EMOJI[yopRes1] : "?"} + {yopRes2 ? EMOJI[yopRes2] : "?"}
+              Take {yopRes1 ? RESOURCE_EMOJI[yopRes1] : "?"} + {yopRes2 ? RESOURCE_EMOJI[yopRes2] : "?"}
             </button>
             <button onClick={() => { setPending(null); setYopRes1(null); setYopRes2(null); }} style={{ background: "#30363d", color: "#aaa" }}>
               Cancel
@@ -389,7 +375,7 @@ function DevCardHand({ state }: { state: ClientGameState }) {
           <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginBottom: 8 }}>
             {RESOURCE_TYPES.map((r) => (
               <button key={r} style={chipStyle(monoRes === r)} onClick={() => setMonoRes(r === monoRes ? null : r)}>
-                {EMOJI[r]} {RESOURCE_LABEL[r]}
+                {RESOURCE_EMOJI[r]} {RESOURCE_LABEL[r]}
               </button>
             ))}
           </div>
@@ -400,7 +386,7 @@ function DevCardHand({ state }: { state: ClientGameState }) {
               style={{ flex: 1, background: "#f0c040", color: "#1a1a1a", display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }}
             >
               <MonopolyIcon size={15} />
-              Monopolize {monoRes ? EMOJI[monoRes] : "?"}
+              Monopolize {monoRes ? RESOURCE_EMOJI[monoRes] : "?"}
             </button>
             <button onClick={() => { setPending(null); setMonoRes(null); }} style={{ background: "#30363d", color: "#aaa" }}>
               Cancel

@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import express from "express";
 import { createServer } from "http";
 import { Server } from "socket.io";
@@ -13,30 +14,56 @@ const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN ?? "http://localhost:5173";
 
 const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
   cors: { origin: ALLOWED_ORIGIN },
-  pingInterval: 5000,
-  pingTimeout: 3000,
+  pingInterval: 10_000,
+  pingTimeout: 10_000,
 });
 
 app.get("/health", (_req, res) => res.json({ ok: true }));
 
 // ── Room registry ─────────────────────────────────────────────────────────────
 
+// Holds promises so that two players joining at once share a single Redis load.
+const loading = new Map<string, Promise<GameRoom>>();
 const rooms = new Map<string, GameRoom>();
 
 async function getOrCreateRoom(roomId: string): Promise<GameRoom> {
-  if (rooms.has(roomId)) return rooms.get(roomId)!;
+  const existing = rooms.get(roomId);
+  if (existing) return existing;
 
-  // Try to restore a persisted game from Redis
-  const restored = await GameRoom.load(roomId, io);
-  if (restored) {
-    rooms.set(roomId, restored);
-    return restored;
+  let pending = loading.get(roomId);
+  if (!pending) {
+    pending = GameRoom.load(roomId, io)
+      .then((restored) => {
+        const room = restored ?? new GameRoom(roomId, io);
+        rooms.set(roomId, room);
+        return room;
+      })
+      .finally(() => loading.delete(roomId));
+    loading.set(roomId, pending);
   }
-
-  const room = new GameRoom(roomId, io);
-  rooms.set(roomId, room);
-  return room;
+  return pending;
 }
+
+// Drop rooms nobody is using. Started games stay in Redis (if configured) for a day.
+const ROOM_IDLE_MS = 60 * 60 * 1000;
+setInterval(() => {
+  for (const [id, room] of rooms) {
+    if (!room.isIdle(ROOM_IDLE_MS)) continue;
+    room.dispose();
+    rooms.delete(id);
+  }
+}, 10 * 60 * 1000).unref();
+
+/**
+ * The ID a browser sends proves who it is when reconnecting, so other players
+ * must never see it. They get this hash instead.
+ */
+function publicPlayerId(secretId: string): string {
+  return createHash("sha256").update(secretId).digest("hex").slice(0, 16);
+}
+
+const isText = (value: unknown, maxLength: number): value is string =>
+  typeof value === "string" && value.trim().length > 0 && value.length <= maxLength;
 
 // ── Socket handlers ───────────────────────────────────────────────────────────
 
@@ -46,33 +73,36 @@ io.on("connection", (socket) => {
   let currentRoomId: string | null = null;
 
   socket.on("joinRoom", async (roomId, playerName, playerId) => {
-    if (!roomId || !playerName || !playerId) {
-      socket.emit("error", "roomId, playerName and playerId are required");
+    if (!isText(roomId, 64) || !isText(playerName, 32) || !isText(playerId, 128)) {
+      socket.emit("error", "A room ID (up to 64 characters) and name (up to 32) are required");
       return;
     }
 
     const room = await getOrCreateRoom(roomId);
-    const result = room.addPlayer(socket, playerName, playerId);
+    if (!socket.connected) return; // left while the room was loading
 
+    if (currentRoomId && currentRoomId !== roomId) {
+      rooms.get(currentRoomId)?.removePlayer(socket.id, true);
+      socket.leave(currentRoomId);
+      currentRoomId = null;
+    }
+
+    const result = room.addPlayer(socket, playerName, publicPlayerId(playerId));
     if (typeof result === "string") {
       socket.emit("error", result);
       return;
     }
 
-    const { player, reconnected } = result;
     currentRoomId = roomId;
     socket.join(roomId);
-
-    if (reconnected) {
-      socket.emit("gameStarted");
-      console.log(`  ${playerName} reconnected to room ${roomId}`);
-    } else {
-      // Broadcast the full current player list to everyone in the room
-      for (const p of room.getRoomPlayers()) {
-        io.to(roomId).emit("playerJoined", p);
-      }
-      console.log(`  ${playerName} joined room ${roomId}`);
-    }
+    socket.emit("roomJoined", {
+      players: room.getRoomPlayers(),
+      layoutId: room.currentLayoutId,
+      started: room.hasStarted,
+    });
+    const { id, name, color } = result.player;
+    if (!result.reconnected) socket.to(roomId).emit("playerJoined", { id, name, color });
+    console.log(`  ${playerName} ${result.reconnected ? "reconnected to" : "joined"} room ${roomId}`);
   });
 
   socket.on("setLayout", (layoutId) => {
@@ -141,10 +171,10 @@ io.on("connection", (socket) => {
     });
   });
 
-  socket.on("disconnect", () => {
-    console.log(`[-] ${socket.id} disconnected`);
+  socket.on("disconnect", (reason) => {
+    console.log(`[-] ${socket.id} disconnected (${reason})`);
     if (currentRoomId) {
-      rooms.get(currentRoomId)?.removePlayer(socket.id);
+      rooms.get(currentRoomId)?.removePlayer(socket.id, reason === "client namespace disconnect");
     }
   });
 });
@@ -153,5 +183,5 @@ io.on("connection", (socket) => {
 
 const PORT = process.env.PORT ?? 3001;
 httpServer.listen(PORT, () => {
-  console.log(`Catan server listening on http://localhost:${PORT}`);
+  console.log(`Hexlands server listening on http://localhost:${PORT}`);
 });

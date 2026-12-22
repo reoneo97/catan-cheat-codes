@@ -6,8 +6,8 @@
  * shape from board.landHexes rather than a hardcoded global.
  */
 
-import type { Board, BoardLayout, CubeCoord, Port, TerrainType, Tile, VertexId } from "./types.js";
-import { cubeAdd, cubeKey, edgeId, hexVertexIds, CUBE_DIRECTIONS } from "./hex.js";
+import type { Board, BoardLayout, CubeCoord, EdgeId, Port, Tile, VertexId } from "./types.js";
+import { cubeAdd, cubeKey, hexEdgeIds, hexVertexIds, CUBE_DIRECTIONS } from "./hex.js";
 
 // ── Fisher-Yates shuffle ──────────────────────────────────────────────────────
 
@@ -20,59 +20,64 @@ function shuffle<T>(arr: T[]): T[] {
   return a;
 }
 
-// ── Placement validation ──────────────────────────────────────────────────────
+// ── Number placement ──────────────────────────────────────────────────────────
+
+/** "Red" (6/8) and "extreme" (2/12) tokens may not touch a token of the same group. */
+function numberGroup(n: number | undefined): "red" | "extreme" | null {
+  if (n === 6 || n === 8) return "red";
+  if (n === 2 || n === 12) return "extreme";
+  return null;
+}
+
+/** Indices of tiles whose token breaks the adjacency rule. */
+function conflictingTiles(tiles: Tile[], neighbors: number[][]): number[] {
+  return tiles.flatMap((tile, i) => {
+    const group = numberGroup(tile.number);
+    return group && neighbors[i].some((n) => numberGroup(tiles[n].number) === group) ? [i] : [];
+  });
+}
 
 /**
- * Returns true if no two "red" numbers (6 or 8) are on adjacent hexes,
- * and no two extreme numbers (2 or 12) are on adjacent hexes.
+ * Swap conflicting tokens with random other tokens until none conflict. Unlike
+ * reshuffling the whole board, this converges quickly on every layout size. The
+ * cap only matters for a layout where the rule cannot be satisfied; that yields
+ * a playable board with adjacent tokens instead of no board.
  */
-function hasValidNumberPlacement(tiles: Tile[]): boolean {
-  const byKey = new Map(tiles.map((t) => [cubeKey(t.coord), t]));
-  for (const tile of tiles) {
-    if (!tile.number) continue;
-    const isRed = tile.number === 6 || tile.number === 8;
-    const isExtreme = tile.number === 2 || tile.number === 12;
-    if (!isRed && !isExtreme) continue;
-    for (const dir of CUBE_DIRECTIONS) {
-      const n = byKey.get(cubeKey(cubeAdd(tile.coord, dir)));
-      if (!n?.number) continue;
-      if (isRed && (n.number === 6 || n.number === 8)) return false;
-      if (isExtreme && (n.number === 2 || n.number === 12)) return false;
-    }
+function separateNumbers(tiles: Tile[]): void {
+  const indexByKey = new Map(tiles.map((t, i) => [cubeKey(t.coord), i]));
+  const neighbors = tiles.map((t) =>
+    CUBE_DIRECTIONS.map((d) => indexByKey.get(cubeKey(cubeAdd(t.coord, d)))).filter(
+      (i): i is number => i !== undefined
+    )
+  );
+  const numbered = tiles.flatMap((t, i) => (t.number === undefined ? [] : [i]));
+
+  for (let attempt = 0; attempt < 10_000; attempt++) {
+    const conflicts = conflictingTiles(tiles, neighbors);
+    if (conflicts.length === 0) return;
+    const a = tiles[conflicts[Math.floor(Math.random() * conflicts.length)]];
+    const b = tiles[numbered[Math.floor(Math.random() * numbered.length)]];
+    [a.number, b.number] = [b.number, a.number];
   }
-  return true;
 }
 
 // ── Board generation ──────────────────────────────────────────────────────────
 
-/**
- * Generate a randomised Board from a layout definition.
- * Retries until number placement satisfies adjacency fairness constraints.
- */
+/** Generate a randomised Board from a layout definition. */
 export function generateBoard(layout: BoardLayout): Board {
-  let tiles: Tile[] = [];
+  const terrains = shuffle(layout.terrainDistribution);
+  const numbers = shuffle(layout.numberDistribution);
+  // There is one robber, however many deserts the layout has.
+  const robberIndex = Math.max(0, terrains.indexOf("desert"));
+  let numberIndex = 0;
 
-  for (let attempt = 0; attempt < 500; attempt++) {
-    const terrains = shuffle(layout.terrainDistribution);
-    const numbers = shuffle(layout.numberDistribution);
-    let numberIndex = 0;
-
-    const candidate: Tile[] = layout.landHexes.map((coord, i) => {
-      const terrain = terrains[i] as TerrainType;
-      const isDesert = terrain === "desert";
-      return {
-        coord,
-        terrain,
-        number: isDesert ? undefined : numbers[numberIndex++],
-        hasRobber: isDesert,
-      };
-    });
-
-    if (hasValidNumberPlacement(candidate)) {
-      tiles = candidate;
-      break;
-    }
-  }
+  const tiles: Tile[] = layout.landHexes.map((coord, i) => ({
+    coord,
+    terrain: terrains[i],
+    number: terrains[i] === "desert" ? undefined : numbers[numberIndex++],
+    hasRobber: i === robberIndex,
+  }));
+  separateNumbers(tiles);
 
   const ports: Port[] = layout.ports.map((def) => {
     const vIds = hexVertexIds(def.hex);
@@ -92,67 +97,84 @@ export function generateBoard(layout: BoardLayout): Board {
   };
 }
 
-// ── Land hex lookups ──────────────────────────────────────────────────────────
+// ── Topology ──────────────────────────────────────────────────────────────────
 
-/** O(1) land hex lookup keyed by cubeKey. */
-function makeLandKeySet(landHexes: CubeCoord[]): Set<string> {
-  return new Set(landHexes.map(cubeKey));
+interface Topology {
+  landKeys: Set<string>;
+  vertexIds: VertexId[];
+  edgeIds: EdgeId[];
+  adjacentVertices: Map<VertexId, VertexId[]>;
+  adjacentEdges: Map<VertexId, EdgeId[]>;
+}
+
+/**
+ * A board's graph depends only on its land hexes, which never change during a
+ * game, so it is computed once per shape. The key is the shape itself because
+ * the engine clones the board on every action.
+ */
+const topologyCache = new Map<string, Topology>();
+
+function topology(board: Board): Topology {
+  const cacheKey = board.landHexes.map(cubeKey).join(";");
+  const cached = topologyCache.get(cacheKey);
+  if (cached) return cached;
+
+  const vertices = new Map<VertexId, Set<VertexId>>();
+  const vertexEdges = new Map<VertexId, Set<EdgeId>>();
+  const edges = new Set<EdgeId>();
+
+  for (const hex of board.landHexes) {
+    const vIds = hexVertexIds(hex);
+    const eIds = hexEdgeIds(hex); // edge i joins vertex i and vertex i+1
+    eIds.forEach((eid, i) => {
+      const ends = [vIds[i], vIds[(i + 1) % 6]];
+      edges.add(eid);
+      ends.forEach((v, end) => {
+        if (!vertices.has(v)) {
+          vertices.set(v, new Set());
+          vertexEdges.set(v, new Set());
+        }
+        vertices.get(v)!.add(ends[1 - end]);
+        vertexEdges.get(v)!.add(eid);
+      });
+    });
+  }
+
+  const toArrays = <T>(m: Map<string, Set<T>>) =>
+    new Map(Array.from(m, ([k, v]) => [k, Array.from(v)] as const));
+  const result: Topology = {
+    landKeys: new Set(board.landHexes.map(cubeKey)),
+    vertexIds: Array.from(vertices.keys()),
+    edgeIds: Array.from(edges),
+    adjacentVertices: toArrays(vertices),
+    adjacentEdges: toArrays(vertexEdges),
+  };
+  topologyCache.set(cacheKey, result);
+  return result;
 }
 
 export function isLandHex(coord: CubeCoord, board: Board): boolean {
-  return makeLandKeySet(board.landHexes).has(cubeKey(coord));
+  return topology(board).landKeys.has(cubeKey(coord));
 }
 
-// ── Vertex helpers ────────────────────────────────────────────────────────────
-
-/** All vertex IDs present on the board (derived from landHexes). */
+/** All vertex IDs present on the board. */
 export function allBoardVertexIds(board: Board): VertexId[] {
-  const seen = new Set<VertexId>();
-  for (const hex of board.landHexes) {
-    for (const v of hexVertexIds(hex)) seen.add(v);
-  }
-  return Array.from(seen);
+  return topology(board).vertexIds;
 }
 
-/**
- * Vertex IDs adjacent (distance-1) to a given vertex, restricted to vertices
- * that exist on the board.
- */
+/** All edge IDs present on the board, including coastal (land-sea) edges. */
+export function allBoardEdgeIds(board: Board): EdgeId[] {
+  return topology(board).edgeIds;
+}
+
+/** Vertex IDs one edge away from a given vertex. */
 export function boardAdjacentVertices(vertexId: VertexId, board: Board): VertexId[] {
-  const all = new Set(allBoardVertexIds(board));
-  const result = new Set<VertexId>();
-
-  for (const hex of board.landHexes) {
-    const vIds = hexVertexIds(hex);
-    const idx = vIds.indexOf(vertexId);
-    if (idx === -1) continue;
-    result.add(vIds[(idx + 1) % 6]);
-    result.add(vIds[(idx + 5) % 6]);
-  }
-
-  return Array.from(result).filter((v) => all.has(v));
+  return topology(board).adjacentVertices.get(vertexId) ?? [];
 }
 
-/**
- * Edge IDs adjacent to a vertex that are on the board.
- * Includes coastal edges (land-sea) since roads can be placed along the coast.
- * Sea-sea edges are never returned because we only iterate over land hexes.
- */
-export function boardAdjacentEdges(vertexId: VertexId, board: Board): string[] {
-  const result = new Set<string>();
-
-  for (const hex of board.landHexes) {
-    const vIds = hexVertexIds(hex);
-    const idx = vIds.indexOf(vertexId);
-    if (idx === -1) continue;
-
-    for (const edgeDir of [idx, (idx + 5) % 6]) {
-      const neighbor = cubeAdd(hex, CUBE_DIRECTIONS[edgeDir]);
-      result.add(edgeId(hex, neighbor));
-    }
-  }
-
-  return Array.from(result);
+/** Edge IDs touching a vertex, including coastal (land-sea) edges. */
+export function boardAdjacentEdges(vertexId: VertexId, board: Board): EdgeId[] {
+  return topology(board).adjacentEdges.get(vertexId) ?? [];
 }
 
 // ── Tile helpers ──────────────────────────────────────────────────────────────
@@ -166,7 +188,3 @@ export function tilesForVertex(vertexId: VertexId, tiles: Tile[]): Tile[] {
 export function portAtVertex(vertexId: VertexId, ports: Port[]): Port | undefined {
   return ports.find((p) => p.vertices.includes(vertexId));
 }
-
-// ── Legacy export ─────────────────────────────────────────────────────────────
-// Kept for any direct imports; prefer board.landHexes.
-export { STANDARD_LAND_HEXES as LAND_COORDS } from "./hex.js";

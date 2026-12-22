@@ -217,7 +217,7 @@ export function Tutorial() {
           <p style={S.p}>Rolling a <strong>7</strong> (or playing a Knight card) activates the robber:</p>
           <ol style={{ paddingLeft: 18, color: "#ccc", fontSize: 14, lineHeight: 2 }}>
             <li>
-              <strong>Discard</strong> — any player holding more than 7 cards must discard half (rounded down).
+              <strong>Discard</strong> — on a 7 only, any player holding more than 7 cards must discard half (rounded down).
             </li>
             <li>
               <strong>Move</strong> — the active player moves the robber to any land hex (except its current one).
@@ -257,8 +257,8 @@ export function Tutorial() {
           </p>
 
           <Card emoji="⚔️" title="Knight (×14)" color="#7c3aed">
-            Move the robber to any hex (same rules as rolling a 7 — discard applies, steal
-            from an adjacent player). <strong>Largest Army</strong> goes to the first player
+            Move the robber to any hex and steal from an adjacent player (nobody
+            discards, unlike when a 7 is rolled). <strong>Largest Army</strong> goes to the first player
             to play 3 Knights, worth 2 VP. It can be stolen by playing more.
           </Card>
           <Card emoji="🛤️" title="Road Building (×2)" color="#2980b9">

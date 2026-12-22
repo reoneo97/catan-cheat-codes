@@ -1,20 +1,18 @@
 import { create } from "zustand";
-import type { Action, ChatMessage, ClientGameState, PlayerColor } from "@hexlands/shared";
+import type { Action, ChatMessage, ClientGameState, LobbyPlayer } from "@hexlands/shared";
+import { DEFAULT_LAYOUT_ID } from "@hexlands/shared";
 import { socket } from "./socket.js";
 import * as sounds from "./sounds.js";
 
 function getOrCreatePlayerId(): string {
   const existing = localStorage.getItem("catan_player_id");
   if (existing) return existing;
-  const id = crypto.randomUUID();
+  // Not crypto.randomUUID: it is missing on plain-http origins such as a LAN address.
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+    b.toString(16).padStart(2, "0")
+  ).join("");
   localStorage.setItem("catan_player_id", id);
   return id;
-}
-
-export interface WaitingPlayer {
-  id: string;
-  name: string;
-  color: PlayerColor;
 }
 
 interface GameStore {
@@ -25,12 +23,11 @@ interface GameStore {
   error: string | null;
 
   // Lobby
-  waitingPlayers: WaitingPlayer[];
+  waitingPlayers: LobbyPlayer[];
   selectedLayoutId: string;
 
   // Game
   gameState: ClientGameState | null;
-  gameStarted: boolean;
 
   // Chat
   chatMessages: ChatMessage[];
@@ -64,13 +61,13 @@ function detectAndPlaySounds(next: ClientGameState): void {
   // Dice rolled
   if (next.dice && !prev.dice) sounds.playDiceRoll();
 
-  // New building placed
-  const prevBuildingCount = Object.keys(prev.board.buildings).length;
-  const nextBuildingCount = Object.keys(next.board.buildings).length;
-  if (nextBuildingCount > prevBuildingCount) {
-    const newEntry = Object.entries(next.board.buildings).find(([k]) => !prev.board.buildings[k]);
-    if (newEntry?.[1].type === "city") sounds.playCity();
+  // Building placed or upgraded
+  for (const [vertexId, building] of Object.entries(next.board.buildings)) {
+    const before = prev.board.buildings[vertexId];
+    if (before?.type === building.type) continue;
+    if (building.type === "city") sounds.playCity();
     else sounds.playSettle();
+    break;
   }
 
   // New road placed
@@ -96,14 +93,27 @@ function detectAndPlaySounds(next: ClientGameState): void {
 }
 
 export const useGameStore = create<GameStore>((set, get) => {
-  socket.on("connect", () => set({ connected: true }));
+  // Runs on the first connection and after every automatic reconnect. The server
+  // sees a new socket each time, so we have to claim our seat again.
+  socket.on("connect", () => {
+    set({ connected: true });
+    const { roomId, playerName } = get();
+    if (roomId) socket.emit("joinRoom", roomId, playerName, getOrCreatePlayerId());
+  });
+  socket.on("roomJoined", ({ players, layoutId, started }) => {
+    set({ waitingPlayers: players, selectedLayoutId: layoutId, error: null });
+    if (!started) {
+      // The server no longer has our game (it restarted without Redis).
+      prevState = null;
+      set({ gameState: null });
+    }
+  });
   socket.on("disconnect", () => set({ connected: false }));
   socket.on("gameState", (state) => {
+    set({ gameState: state });
     detectAndPlaySounds(state);
     prevState = state;
-    set({ gameState: state });
   });
-  socket.on("gameStarted", () => set({ gameStarted: true }));
   socket.on("layoutChanged", (layoutId) => set({ selectedLayoutId: layoutId }));
   socket.on("error", (msg) => set({ error: msg }));
   socket.on("playerJoined", (player) =>
@@ -125,38 +135,35 @@ export const useGameStore = create<GameStore>((set, get) => {
     connected: false,
     error: null,
     waitingPlayers: [],
-    selectedLayoutId: "standard",
+    selectedLayoutId: DEFAULT_LAYOUT_ID,
     gameState: null,
-    gameStarted: false,
     chatMessages: [],
     selectedVertexId: null,
     selectedEdgeId: null,
     hoveredRoadPlayerId: null,
 
     join(roomId, playerName) {
-      set({ roomId, playerName });
-      socket.connect();
-      socket.emit("joinRoom", roomId, playerName, getOrCreatePlayerId());
+      set({ roomId, playerName, error: null });
+      if (socket.connected) socket.emit("joinRoom", roomId, playerName, getOrCreatePlayerId());
+      else socket.connect(); // the connect handler joins the room
     },
 
     leave() {
       socket.disconnect();
       prevState = null;
-      localStorage.removeItem("catan_room");
+      localStorage.removeItem("hexlands_room");
       set({
         roomId: "",
         playerName: "",
         connected: false,
         waitingPlayers: [],
         gameState: null,
-        gameStarted: false,
         chatMessages: [],
         error: null,
       });
     },
 
     setLayout(layoutId) {
-      set({ selectedLayoutId: layoutId });
       socket.emit("setLayout", layoutId);
     },
 
@@ -165,13 +172,12 @@ export const useGameStore = create<GameStore>((set, get) => {
     },
 
     restartGame() {
-      prevState = null;
       socket.emit("restartGame");
     },
 
     sendAction(action) {
       socket.emit("action", action);
-      set({ selectedVertexId: null, selectedEdgeId: null });
+      set({ selectedVertexId: null, selectedEdgeId: null, error: null });
     },
 
     sendChat(message) {

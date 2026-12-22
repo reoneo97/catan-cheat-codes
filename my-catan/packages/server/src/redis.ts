@@ -8,7 +8,9 @@ function getRedis(): Redis | null {
   const url = process.env.REDIS_URL;
   if (!url) return null;
   if (!_client) {
-    _client = new Redis(url, { enableOfflineQueue: false, maxRetriesPerRequest: 1 });
+    // Commands sent while connecting are queued. Without that, the first room load
+    // after a restart fails and the saved game is replaced by an empty room.
+    _client = new Redis(url, { maxRetriesPerRequest: 1 });
     _client.on("error", (err: Error) => {
       console.error("[redis] error:", err.message);
     });

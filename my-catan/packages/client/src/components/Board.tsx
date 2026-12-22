@@ -4,9 +4,25 @@
  */
 
 import React, { useMemo, useEffect, useState, useRef } from "react";
-import type { Board, ClientGameState, CubeCoord, Port, Tile } from "@hexlands/shared";
-import { hexCornerPixel, hexEdgeIds, hexToPixel, hexVertexIds, cubeKey, edgeVertices, edgeHexKeys, boardAdjacentEdges, canPlaceSettlement, canPlaceCity, canPlaceRoad, validInitialSettlementVertices, validInitialRoadEdges } from "@hexlands/shared";
+import type { ClientGameState, CubeCoord, Port, Tile } from "@hexlands/shared";
+import {
+  allBoardEdgeIds,
+  allBoardVertexIds,
+  canPlaceCity,
+  canPlaceSettlement,
+  cubeKey,
+  edgeEndVertices,
+  hexCornerPixel,
+  hexToPixel,
+  hexVertexIds,
+  longestRoadPath,
+  parseCubeKey,
+  validInitialRoadEdges,
+  validInitialSettlementVertices,
+  validRoadEdges,
+} from "@hexlands/shared";
 import { useGameStore } from "../store.js";
+import { PLAYER_COLOR } from "../theme.js";
 import { triggerFlight } from "../flightBus.js";
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -46,13 +62,6 @@ const PORT_EMOJI: Record<string, string> = {
   wood: "🌲", sheep: "🐑", wheat: "🌾", ore: "⛰️", brick: "🧱", generic: "🚢",
 };
 
-const PLAYER_COLOR: Record<string, string> = {
-  red: "#e74c3c",
-  blue: "#2980b9",
-  green: "#27ae60",
-  orange: "#e67e22",
-};
-
 // Inner (centre) and outer (edge) stops for each terrain's radial gradient
 const TERRAIN_GRADIENT: Record<string, [string, string]> = {
   wood:   ["#4a9050", "#1a4420"],
@@ -78,67 +87,20 @@ function hexPolygonPoints(coord: CubeCoord): string {
   }).join(" ");
 }
 
-function vertexPixel(vertexId: string, landHexes: CubeCoord[]): { x: number; y: number } | null {
-  // Find a hex that contains this vertex and get its corner position.
-  // hexVertexIds index i (0=top, 1=top-right, …) maps to hexCornerPixel
-  // index (i+5)%6 because hexCornerPixel starts at -30° (top-right) not -90° (top).
-  for (const coord of landHexes) {
-    const vIds = hexVertexIds(coord);
-    const idx = vIds.indexOf(vertexId);
-    if (idx === -1) continue;
-    const center = hexCenter(coord);
-    return hexCornerPixel(center, HEX_SIZE, (idx + 5) % 6);
-  }
-  return null;
+/** A vertex ID names the three hexes that meet there, so it sits at their average. */
+function vertexPixel(vertexId: string): Point {
+  const centers = vertexId.split("|").map((key) => hexCenter(parseCubeKey(key)));
+  return {
+    x: centers.reduce((sum, c) => sum + c.x, 0) / 3,
+    y: centers.reduce((sum, c) => sum + c.y, 0) / 3,
+  };
 }
 
 type Point = { x: number; y: number };
 
-function edgeEndpoints(edgeId: string, landHexes: CubeCoord[]): { p1: Point; p2: Point; mid: Point } | null {
-  const [h1Key, h2Key] = edgeHexKeys(edgeId);
-  const parse = (k: string) => { const [q, r, s] = k.split(",").map(Number); return { q, r, s }; };
-  const [v1Id, v2Id] = edgeVertices(parse(h1Key), parse(h2Key));
-  const p1 = vertexPixel(v1Id, landHexes);
-  const p2 = vertexPixel(v2Id, landHexes);
-  if (!p1 || !p2) return null;
+function edgeEndpoints(edgeId: string): { p1: Point; p2: Point; mid: Point } {
+  const [p1, p2] = edgeEndVertices(edgeId).map(vertexPixel);
   return { p1, p2, mid: { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 } };
-}
-
-/** DFS returning the edge IDs that form the longest road chain for a player. */
-function longestRoadEdges(board: Board, playerId: string): Set<string> {
-  const playerRoads = Object.entries(board.roads)
-    .filter(([, r]) => r.playerId === playerId)
-    .map(([eid]) => eid);
-  if (playerRoads.length === 0) return new Set();
-
-  function dfs(edgeId: string, visited: Set<string>): Set<string> {
-    const current = new Set(visited);
-    current.add(edgeId);
-    let best = new Set(current);
-
-    const [h1Key, h2Key] = edgeHexKeys(edgeId);
-    const parse = (k: string) => { const [q, r, s] = k.split(",").map(Number); return { q, r, s }; };
-    const [v1, v2] = edgeVertices(parse(h1Key), parse(h2Key));
-
-    for (const v of [v1, v2]) {
-      const building = board.buildings[v];
-      if (building && building.playerId !== playerId) continue;
-      for (const adjEid of boardAdjacentEdges(v, board)) {
-        if (!current.has(adjEid) && board.roads[adjEid]?.playerId === playerId) {
-          const result = dfs(adjEid, current);
-          if (result.size > best.size) best = result;
-        }
-      }
-    }
-    return best;
-  }
-
-  let best = new Set<string>();
-  for (const startEdge of playerRoads) {
-    const result = dfs(startEdge, new Set());
-    if (result.size > best.size) best = result;
-  }
-  return best;
 }
 
 // ── Sub-components ────────────────────────────────────────────────────────────
@@ -158,10 +120,9 @@ function plankPoints(from: Point, to: Point, halfW: number): string {
   ].join(" ");
 }
 
-function PortMarker({ port, landHexes }: { port: Port; landHexes: CubeCoord[] }) {
-  const p1 = vertexPixel(port.vertices[0], landHexes);
-  const p2 = vertexPixel(port.vertices[1], landHexes);
-  if (!p1 || !p2) return null;
+function PortMarker({ port }: { port: Port }) {
+  const p1 = vertexPixel(port.vertices[0]);
+  const p2 = vertexPixel(port.vertices[1]);
 
   const mid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
 
@@ -323,13 +284,13 @@ export function BoardView({ state }: BoardProps) {
 
   // Tile pulse + resource flights after dice settle
   const svgRef = useRef<SVGSVGElement>(null);
-  const prevDiceKey = useRef("");
   const [activatedNumber, setActivatedNumber] = useState<number | null>(null);
+  // Keyed by value: every server update delivers a new dice array, and re-running
+  // on those would cancel the animation half-way.
+  const rollKey = state.dice ? `${state.turnNumber}:${state.dice}` : null;
   useEffect(() => {
+    setActivatedNumber(null);
     if (!state.dice) return;
-    const key = JSON.stringify(state.dice);
-    if (key === prevDiceKey.current) return;
-    prevDiceKey.current = key;
     const sum = state.dice[0] + state.dice[1];
 
     const settle = setTimeout(() => {
@@ -373,7 +334,7 @@ export function BoardView({ state }: BoardProps) {
 
     const clear = setTimeout(() => setActivatedNumber(null), 2700);
     return () => { clearTimeout(settle); clearTimeout(clear); };
-  }, [state.dice]);
+  }, [rollKey]);
 
   const myId = state.myPlayerId;
   const isMyTurn = state.players[state.currentPlayerIndex]?.id === myId;
@@ -388,13 +349,8 @@ export function BoardView({ state }: BoardProps) {
     if (turnPhase !== "movingRobber") setSelectedRobberCoord(null);
   }, [turnPhase]);
 
-  // Derive vertex/edge sets from the board's own landHexes (layout-agnostic)
-  const allVertexIds = new Set<string>();
-  const allEdgeIds = new Set<string>();
-  for (const hex of board.landHexes) {
-    hexVertexIds(hex).forEach((v) => allVertexIds.add(v));
-    hexEdgeIds(hex).forEach((e) => allEdgeIds.add(e));
-  }
+  const allVertexIds = allBoardVertexIds(board);
+  const allEdgeIds = allBoardEdgeIds(board);
 
   function handleVertexClick(vertexId: string) {
     if (!isMyTurn) return;
@@ -439,7 +395,7 @@ export function BoardView({ state }: BoardProps) {
 
   // Longest road highlight
   const highlightedRoadEdges = useMemo(
-    () => hoveredRoadPlayerId ? longestRoadEdges(board, hoveredRoadPlayerId) : new Set<string>(),
+    () => new Set(hoveredRoadPlayerId ? longestRoadPath({ board }, hoveredRoadPlayerId) : []),
     [hoveredRoadPlayerId, board],
   );
 
@@ -447,16 +403,12 @@ export function BoardView({ state }: BoardProps) {
   const validVertexIds = useMemo<Set<string>>(() => {
     if (!isMyTurn) return new Set();
     if (state.phase === "setup" && !state.lastSetupSettlementVertex) {
-      return new Set(validInitialSettlementVertices(state as any));
+      return new Set(validInitialSettlementVertices(state));
     }
     if (state.phase === "main" && turnPhase === "postRoll") {
-      const result = new Set<string>();
-      for (const vid of allVertexIds) {
-        if (canPlaceSettlement(state as any, myId, vid) || canPlaceCity(state as any, myId, vid)) {
-          result.add(vid);
-        }
-      }
-      return result;
+      return new Set(
+        allVertexIds.filter((v) => canPlaceSettlement(state, myId, v) || canPlaceCity(state, myId, v))
+      );
     }
     return new Set();
   }, [isMyTurn, state, turnPhase, allVertexIds, myId]);
@@ -464,14 +416,10 @@ export function BoardView({ state }: BoardProps) {
   const validEdgeIds = useMemo<Set<string>>(() => {
     if (!isMyTurn) return new Set();
     if (state.phase === "setup" && state.lastSetupSettlementVertex) {
-      return new Set(validInitialRoadEdges(state as any, myId, state.lastSetupSettlementVertex));
+      return new Set(validInitialRoadEdges(state, state.lastSetupSettlementVertex));
     }
     if (state.phase === "main" && (turnPhase === "postRoll" || turnPhase === "roadBuilding")) {
-      const result = new Set<string>();
-      for (const eid of allEdgeIds) {
-        if (canPlaceRoad(state as any, myId, eid)) result.add(eid);
-      }
-      return result;
+      return new Set(validRoadEdges(state, myId));
     }
     return new Set();
   }, [isMyTurn, state, turnPhase, allEdgeIds, myId]);
@@ -572,13 +520,12 @@ export function BoardView({ state }: BoardProps) {
 
       {/* Ports */}
       {board.ports.map((port, i) => (
-        <PortMarker key={i} port={port} landHexes={board.landHexes} />
+        <PortMarker key={i} port={port} />
       ))}
 
       {/* Edges (roads + clickable areas) */}
-      {Array.from(allEdgeIds).map((eid) => {
-        const ep = edgeEndpoints(eid, board.landHexes);
-        if (!ep) return null;
+      {allEdgeIds.map((eid) => {
+        const ep = edgeEndpoints(eid);
         const { p1, p2, mid } = ep;
         const road = board.roads[eid];
         const isSelected = selectedEdgeId === eid;
@@ -621,9 +568,8 @@ export function BoardView({ state }: BoardProps) {
       })}
 
       {/* Vertices (settlements/cities + clickable areas) */}
-      {Array.from(allVertexIds).map((vid) => {
-        const pos = vertexPixel(vid, board.landHexes);
-        if (!pos) return null;
+      {allVertexIds.map((vid) => {
+        const pos = vertexPixel(vid);
         const building = board.buildings[vid];
         const isSelected = selectedVertexId === vid;
 
@@ -663,8 +609,7 @@ export function BoardView({ state }: BoardProps) {
       {selectedRobberCoord && hexVertexIds(selectedRobberCoord).flatMap((vid) => {
         const building = board.buildings[vid];
         if (!building) return [];
-        const bpos = vertexPixel(vid, board.landHexes);
-        if (!bpos) return [];
+        const bpos = vertexPixel(vid);
         const S = 8;
         return [(
           <g key={`robber-block-${vid}`} pointerEvents="none">
@@ -676,15 +621,13 @@ export function BoardView({ state }: BoardProps) {
 
       {/* Vertex confirmation */}
       {selectedVertexId && (() => {
-        const pos = vertexPixel(selectedVertexId, board.landHexes);
-        if (!pos) return null;
+        const pos = vertexPixel(selectedVertexId);
         return <ConfirmAction pos={pos} onConfirm={confirmVertex} onCancel={() => selectVertex(null)} />;
       })()}
 
       {/* Edge confirmation */}
       {selectedEdgeId && (() => {
-        const ep = edgeEndpoints(selectedEdgeId, board.landHexes);
-        if (!ep) return null;
+        const ep = edgeEndpoints(selectedEdgeId);
         return <ConfirmAction pos={ep.mid} onConfirm={confirmEdge} onCancel={() => selectEdge(null)} />;
       })()}
 

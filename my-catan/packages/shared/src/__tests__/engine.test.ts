@@ -30,7 +30,7 @@ function completeSetup(state: GameState): GameState {
       const valid = validInitialSettlementVertices(s);
       s = applyAction(s, cp.id, { type: "placeInitialSettlement", vertexId: valid[0] });
     } else {
-      const valid = validInitialRoadEdges(s, cp.id, s.lastSetupSettlementVertex!);
+      const valid = validInitialRoadEdges(s, s.lastSetupSettlementVertex!);
       s = applyAction(s, cp.id, { type: "placeInitialRoad", edgeId: valid[0] });
     }
   }
@@ -107,7 +107,7 @@ describe("setup phase", () => {
     const valid = validInitialSettlementVertices(s);
     const after = applyAction(s, cp.id, { type: "placeInitialSettlement", vertexId: valid[0] });
     // road must come first, but we can check the vertex is no longer in validInitialSettlementVertices
-    const road = validInitialRoadEdges(after, cp.id, valid[0]);
+    const road = validInitialRoadEdges(after, valid[0]);
     const afterRoad = applyAction(after, cp.id, { type: "placeInitialRoad", edgeId: road[0] });
     // Next player
     const cp2 = afterRoad.players[afterRoad.currentPlayerIndex];

@@ -6,21 +6,27 @@ Full-stack multiplayer Settlers of Catan in TypeScript. npm workspaces monorepo.
 
 | Package | Description |
 |---|---|
-| `@catan/shared` | Pure TS — types, hex math, board gen, game engine, rules |
-| `@catan/server` | Node.js + Express + Socket.io game server |
-| `@catan/client` | Vite + React + Zustand + SVG board |
+| `@hexlands/shared` | Pure TS — types, hex math, board gen, game engine, rules |
+| `@hexlands/server` | Node.js + Express + Socket.io game server |
+| `@hexlands/client` | Vite + React + Zustand + SVG board |
 
 ## Dev
 
 ```bash
 npm install          # install all workspaces from repo root
-npm run dev          # start server (:3001) + client (:5173) concurrently
+npm run dev          # start shared (watch) + server (:3001) + client (:5173) concurrently
 ```
 
 Or run individually:
 ```bash
-npm run dev -w @catan/server
-npm run dev -w @catan/client
+npm run dev -w @hexlands/server
+npm run dev -w @hexlands/client
+```
+
+## Test
+
+```bash
+npm test             # shared (rules, layouts, random full games), then server
 ```
 
 ## Build
@@ -39,17 +45,22 @@ packages/shared/src/
   ├── hex.ts         Cube coordinate math, vertex/edge IDs, SVG pixel positions
   ├── board.ts       Board generation — randomised tiles, number tokens, ports
   ├── rules.ts       Move validation — pure functions, no side effects
+  ├── layouts.ts     Map layouts as plain data (every registered layout is tested)
+  ├── autoplay.ts    Forced moves for players who have left
   └── engine.ts      applyAction(state, playerId, action) → GameState
 
 packages/server/src/
   ├── index.ts       Express + Socket.io server, socket event routing
-  └── GameRoom.ts    Room/lobby management, per-player state filtering
+  ├── GameRoom.ts    Room/lobby management, disconnects, per-player state filtering
+  └── redis.ts       Optional persistence (REDIS_URL)
 
 packages/client/src/
   ├── socket.ts      Shared Socket.io client instance (VITE_SERVER_URL env var)
   ├── store.ts       Zustand store — wires socket events to React state
+  ├── theme.ts       Player colours and resource emoji
+  ├── sounds.ts      Synthesised sound effects, triggered from store.ts
   ├── flightBus.ts   Pub/sub for flying resource animations (SVG→HTML coord conversion)
-  ├── App.tsx        Lobby → waiting room → game layout, routes: / /game /tutorial
+  ├── App.tsx        Lobby → waiting room → game layout, routes: / /room/:roomId /tutorial
   ├── App.css        Global styles + CSS keyframe animations
   └── components/
         ├── Board.tsx              SVG board — tiles, buildings, roads, robber, overlays
@@ -64,7 +75,7 @@ packages/client/src/
         └── TipOfTheDay.tsx        Rotating tips shown in sidebar
 ```
 
-**The engine lives in `shared/`** and runs on the server authoritatively. The server is the single source of truth — clients send actions, server validates and applies them, then broadcasts updated state to all players. Each player receives a personalised view (opponent dev card contents are hidden).
+**The engine lives in `shared/`** and runs on the server authoritatively. The server is the single source of truth — clients send actions, server validates and applies them, then broadcasts updated state to all players. Each player receives a personalised view (the deck, opponent hands and opponent dev cards are hidden).
 
 ## Key concepts
 
@@ -82,17 +93,22 @@ packages/client/src/
 - `ended` — winner determined
 
 **Socket events:**
-- Client → Server: `joinRoom`, `startGame`, `restartGame`, `action`
-- Server → Client: `gameState`, `gameStarted`, `playerJoined`, `playerLeft`, `error`
+- Client → Server: `joinRoom`, `setLayout`, `startGame`, `restartGame`, `action`, `sendChat`
+- Server → Client: `roomJoined`, `gameState`, `gameStarted`, `playerJoined`, `playerLeft`, `layoutChanged`, `chatMessage`, `error`
+
+**Identity and disconnects:** the browser keeps a secret player ID in `localStorage`; other players only ever see a hash of it. The client rejoins on every socket `connect`. A dropped player has `RECONNECT_GRACE_MS` to return before the server plays their forced moves.
+
+**Untrusted input:** actions come straight from the network, so the engine must check every field it uses (`parseBundle`, `assertResource`), not just the rules.
 
 **Environment variables:**
+- Server: `REDIS_URL` (optional persistence)
 - Server: `ALLOWED_ORIGIN` (CORS — defaults to `http://localhost:5173`)
 - Client: `VITE_SERVER_URL` (socket URL — defaults to `""` which uses Vite proxy)
 
 ## What's implemented
 
 - [x] Full board generation (randomised tiles, numbers, ports)
-- [x] Board fairness constraints — no two 6/8 adjacent, no two 2/12 adjacent (retry-based generation)
+- [x] Board fairness constraints — no two 6/8 adjacent, no two 2/12 adjacent (conflicting tokens are swapped)
 - [x] Setup phase (snake draft, round-2 free resources)
 - [x] Dice rolling + resource distribution
 - [x] Robber on 7 (discard >7, move robber, steal) with interactive SVG targeting + blocked-building indicators
@@ -104,7 +120,7 @@ packages/client/src/
 - [x] Bank trading (4:1 default, port ratios)
 - [x] Player-to-player trade offers
 - [x] Victory point tracking + win condition (10 VP)
-- [x] Per-player hidden state (opponent dev cards masked)
+- [x] Per-player hidden state (deck, opponent hands and dev cards masked)
 - [x] Discard UI, steal picker, dev card play UI (YoP/Monopoly pickers)
 - [x] Animated physical dice (pip dots, shake animation, ROBBER! label)
 - [x] Tile pulse animation on roll — tiles matching rolled number glow gold
@@ -118,16 +134,17 @@ packages/client/src/
 - [x] Castle SVG icon for cities (two towers with battlements, bezier arch gate)
 - [x] In-game `?` help modal (building costs, dev card descriptions, trading summary)
 - [x] Restart / quit confirmation UI (two-step confirm before action)
-- [x] Last-player-wins: server sets winner if only one connected player remains
-- [x] Reconnection handling: server marks player disconnected, re-connects on same socket with same playerId
+- [x] Reconnection: the client rejoins by itself; a dropped player has 60 s before the game goes on without them
+- [x] Players who leave have their forced moves played for them; the last player remaining wins
+- [x] Optional Redis persistence (`REDIS_URL`)
+- [x] Map layouts: Standard (2–4 players) and Large Map (3–6)
 - [x] Full tutorial page at `/tutorial`
-- [x] `devtest` room: resource grant panel in sidebar for testing (5 resource buttons, no second player needed)
+- [x] `devtest` room: resource grant panel in sidebar for testing (5 resource buttons; the server refuses this action in other rooms)
 - [x] Deployment infrastructure: Dockerfile, fly.toml, GitHub Actions CI + deploy workflows
 
 ## What's not yet implemented (TODO)
 
-- [ ] Road rotation to align with actual hex edge angles in SVG
-- [ ] Game persistence (currently in-memory only — server restart loses all games)
+- [ ] Special building phase for 5–6 players (from the official extension)
 - [ ] Spectator mode
 
 ## Adding a new action

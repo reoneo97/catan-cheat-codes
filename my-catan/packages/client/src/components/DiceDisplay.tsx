@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import type { ClientGameState } from "@hexlands/shared";
 
 // Pip [x%, y%] positions for each die face
@@ -60,12 +60,12 @@ function Die({ value, rolling }: { value: number | null; rolling: boolean }) {
 export function DiceDisplay({ state }: { state: ClientGameState }) {
   const [displayDice, setDisplayDice] = useState<[number, number] | null>(null);
   const [rolling, setRolling] = useState(false);
-  const prevKey = useRef<string>("");
 
+  // Keyed by value: every server update delivers a new dice array, and re-running
+  // on those would leave a random mid-roll face on screen.
+  const rollKey = state.dice ? `${state.turnNumber}:${state.dice}` : null;
   useEffect(() => {
-    const key = JSON.stringify(state.dice);
-    if (state.dice && key !== prevKey.current) {
-      prevKey.current = key;
+    if (state.dice) {
       setRolling(true);
 
       // Cycle random values during animation
@@ -85,11 +85,9 @@ export function DiceDisplay({ state }: { state: ClientGameState }) {
 
       return () => { clearInterval(iv); clearTimeout(t); };
     }
-    if (!state.dice) {
-      prevKey.current = "";
-      setDisplayDice(null);
-    }
-  }, [state.dice]);
+    setRolling(false);
+    setDisplayDice(null);
+  }, [rollKey]);
 
   if (state.phase !== "main") return null;
 

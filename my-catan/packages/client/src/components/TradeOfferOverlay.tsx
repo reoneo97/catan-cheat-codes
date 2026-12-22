@@ -1,17 +1,10 @@
 import type { ClientGameState, ResourceType } from "@hexlands/shared";
 import { RESOURCE_TYPES } from "@hexlands/shared";
 import { useGameStore } from "../store.js";
-
-const EMOJI: Record<ResourceType, string> = {
-  wood: "🌲", brick: "🧱", wheat: "🌾", ore: "⛰️", sheep: "🐑",
-};
-
-const PLAYER_COLOR: Record<string, string> = {
-  red: "#e74c3c", blue: "#2980b9", green: "#27ae60", orange: "#e67e22",
-};
+import { PLAYER_COLOR, RESOURCE_EMOJI } from "../theme.js";
 
 function resSummary(res: Partial<Record<ResourceType, number>>): string {
-  const parts = RESOURCE_TYPES.filter((r) => (res[r] ?? 0) > 0).map((r) => `${res[r]}×${EMOJI[r]}`);
+  const parts = RESOURCE_TYPES.filter((r) => (res[r] ?? 0) > 0).map((r) => `${res[r]}×${RESOURCE_EMOJI[r]}`);
   return parts.length > 0 ? parts.join("  ") : "—";
 }
 

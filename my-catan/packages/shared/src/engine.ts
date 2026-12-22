@@ -8,17 +8,15 @@
 import type {
   Action,
   BoardLayout,
-  CubeCoord,
   DevCardType,
-  GameHistory,
   GameState,
   Player,
+  PlayerColor,
   ResourceType,
   Resources,
-  VertexId,
 } from "./types.js";
 import {
-  BANK_INITIAL,
+  BANK_PER_RESOURCE,
   BUILDING_COSTS,
   DEV_CARD_COUNTS,
   LARGEST_ARMY_MIN,
@@ -27,7 +25,7 @@ import {
   RESOURCE_TYPES,
   VP_TO_WIN,
 } from "./types.js";
-import { generateBoard, portAtVertex, tilesForVertex } from "./board.js";
+import { generateBoard, tilesForVertex } from "./board.js";
 import { cubeKey, hexVertexIds } from "./hex.js";
 import {
   calculateVP,
@@ -36,10 +34,12 @@ import {
   canPlaceSettlement,
   hasResources,
   longestRoad,
+  robberNeighbors,
   totalResources,
   tradeRatioForResource,
   validInitialRoadEdges,
   validInitialSettlementVertices,
+  validRoadEdges,
 } from "./rules.js";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -75,12 +75,28 @@ function shuffleDeck(types: DevCardType[]): DevCardType[] {
   return deck;
 }
 
-function buildDevDeck(): DevCardType[] {
-  const cards: DevCardType[] = [];
-  for (const [type, count] of Object.entries(DEV_CARD_COUNTS) as [DevCardType, number][]) {
-    for (let i = 0; i < count; i++) cards.push(type);
-  }
+function buildDevDeck(counts: Record<DevCardType, number>): DevCardType[] {
+  const cards = (Object.entries(counts) as [DevCardType, number][]).flatMap(([type, count]) =>
+    Array<DevCardType>(count).fill(type)
+  );
   return shuffleDeck(cards);
+}
+
+/** Actions come from the network, so their fields cannot be trusted to match the types. */
+function assertResource(value: unknown): asserts value is ResourceType {
+  assert(RESOURCE_TYPES.includes(value as ResourceType), "Unknown resource");
+}
+
+/** Validates a resource bundle and returns a clean copy with only known resources. */
+function parseBundle(value: unknown): Resources {
+  assert(typeof value === "object" && value !== null, "Invalid resources");
+  const bundle = {} as Resources;
+  for (const r of RESOURCE_TYPES) {
+    const n = (value as Partial<Resources>)[r] ?? 0;
+    assert(Number.isInteger(n) && n >= 0, "Invalid resource amount");
+    bundle[r] = n;
+  }
+  return bundle;
 }
 
 function addResources(resources: Resources, add: Partial<Resources>): void {
@@ -110,29 +126,34 @@ function pushSnapshot(state: GameState): void {
 
 // ── Update longest road / largest army ───────────────────────────────────────
 
+/**
+ * Reassess the Longest Road card. The holder keeps it on a tie. If their road
+ * was cut below the new maximum, it goes to the sole longest player, or to
+ * nobody when several players tie for longest.
+ */
 function updateLongestRoad(state: GameState): void {
-  for (const player of state.players) {
-    const road = longestRoad(state, player.id);
-    const currentHolder = state.longestRoadPlayerId;
+  const lengths = new Map(state.players.map((p) => [p.id, longestRoad(state, p.id)]));
+  const max = Math.max(...lengths.values());
+  const holderId = state.longestRoadPlayerId;
 
-    if (road >= LONGEST_ROAD_MIN) {
-      if (!currentHolder) {
-        if (road >= LONGEST_ROAD_MIN) {
-          state.longestRoadPlayerId = player.id;
-          player.hasLongestRoad = true;
-          log(state, `${player.name} takes Longest Road!`);
-        }
-      } else if (currentHolder !== player.id) {
-        const holderRoad = longestRoad(state, currentHolder);
-        if (road > holderRoad) {
-          const prev = state.players.find((p) => p.id === currentHolder)!;
-          prev.hasLongestRoad = false;
-          player.hasLongestRoad = true;
-          state.longestRoadPlayerId = player.id;
-          log(state, `${player.name} takes Longest Road from ${prev.name}!`);
-        }
-      }
-    }
+  let nextId: string | null = null;
+  if (max >= LONGEST_ROAD_MIN) {
+    const leaders = state.players.filter((p) => lengths.get(p.id) === max);
+    if (leaders.some((p) => p.id === holderId)) nextId = holderId;
+    else if (leaders.length === 1) nextId = leaders[0].id;
+  }
+  if (nextId === holderId) return;
+
+  const previous = state.players.find((p) => p.id === holderId);
+  const next = state.players.find((p) => p.id === nextId);
+  if (previous) previous.hasLongestRoad = false;
+  if (next) next.hasLongestRoad = true;
+  state.longestRoadPlayerId = nextId;
+
+  if (next) {
+    log(state, `${next.name} takes Longest Road${previous ? ` from ${previous.name}` : ""}!`);
+  } else {
+    log(state, `${previous!.name} loses Longest Road`);
   }
 }
 
@@ -157,13 +178,13 @@ function updateLargestArmy(state: GameState, player: Player): void {
   }
 }
 
+/** You can only win on your own turn, so only the current player is checked. */
 function checkWinner(state: GameState): void {
-  for (const player of state.players) {
-    if (calculateVP(state, player) >= VP_TO_WIN) {
-      state.winnerId = player.id;
-      state.phase = "ended";
-      log(state, `🏆 ${player.name} wins!`);
-    }
+  const player = currentPlayer(state);
+  if (calculateVP(state, player) >= VP_TO_WIN) {
+    state.winnerId = player.id;
+    state.phase = "ended";
+    log(state, `🏆 ${player.name} wins!`);
   }
 }
 
@@ -171,31 +192,38 @@ function checkWinner(state: GameState): void {
 
 function distributeResources(state: GameState, roll: number): void {
   const { board } = state;
+  const owed = new Map<ResourceType, Map<Player, number>>();
 
-  const activeTiles = board.tiles.filter(
-    (t) => t.number === roll && !t.hasRobber
-  );
-
-  for (const tile of activeTiles) {
+  for (const tile of board.tiles) {
+    if (tile.number !== roll || tile.hasRobber) continue;
     const resource = tile.terrain as ResourceType;
     if (!RESOURCE_TYPES.includes(resource)) continue;
 
-    const vertices = hexVertexIds(tile.coord);
-    for (const v of vertices) {
+    for (const v of hexVertexIds(tile.coord)) {
       const building = board.buildings[v];
       if (!building) continue;
+      const player = getPlayer(state, building.playerId);
+      if (!owed.has(resource)) owed.set(resource, new Map());
+      const claims = owed.get(resource)!;
+      claims.set(player, (claims.get(player) ?? 0) + (building.type === "settlement" ? 1 : 2));
+    }
+  }
 
-      const amount = building.type === "settlement" ? 1 : 2;
-      const player = state.players.find((p) => p.id === building.playerId)!;
-
-      // Bank may not have enough
-      const available = Math.min(amount, state.bank[resource]);
-      if (available > 0) {
-        player.resources[resource] += available;
-        state.bank[resource] -= available;
-        player.stats.resourcesGained[resource] += available;
-        log(state, `${player.name} receives ${available}x ${resource}`);
-      }
+  for (const [resource, claims] of owed) {
+    const total = Array.from(claims.values()).reduce((a, b) => a + b, 0);
+    const short = total > state.bank[resource];
+    // When the bank cannot pay everyone, nobody is paid, unless only one player is owed.
+    if (short && claims.size > 1) {
+      log(state, `The bank is short of ${resource}, so nobody receives any`);
+      continue;
+    }
+    for (const [player, claim] of claims) {
+      const amount = Math.min(claim, state.bank[resource]);
+      if (amount === 0) continue;
+      player.resources[resource] += amount;
+      state.bank[resource] -= amount;
+      player.stats.resourcesGained[resource] += amount;
+      log(state, `${player.name} receives ${amount}x ${resource}`);
     }
   }
 }
@@ -245,34 +273,53 @@ export function applyAction(
 ): GameState {
   const next = cloneState(state);
   applyActionMut(next, playerId, action);
+  if (next.phase === "main") checkWinner(next);
   syncPublicVP(next);
   return next;
 }
 
 /**
- * Recomputes publicVP for every player.
- * publicVP = buildings + special cards + revealed VP dev cards.
- * Hidden VP cards in hand are intentionally excluded.
+ * Recomputes publicVP for every player: buildings + special cards. VP dev cards
+ * stay hidden until the game ends.
  */
 function syncPublicVP(state: GameState): void {
   for (const player of state.players) {
-    let vp = 0;
-    for (const building of Object.values(state.board.buildings)) {
-      if (building.playerId !== player.id) continue;
-      vp += building.type === "settlement" ? 1 : 2;
-    }
-    if (player.hasLargestArmy) vp += 2;
-    if (player.hasLongestRoad) vp += 2;
-    vp += player.devCardsPlayed.filter((c) => c === "victoryPoint").length;
-    player.publicVP = vp;
+    const total = calculateVP(state, player);
+    const hidden = [...player.devCards, ...player.devCardsBoughtThisTurn].filter(
+      (c) => c === "victoryPoint"
+    ).length;
+    player.publicVP = state.phase === "ended" ? total : total - hidden;
   }
+}
+
+/** The phase to return to after a card or the robber resolves; the roll may still be due. */
+function resumeTurn(state: GameState): void {
+  state.turnPhase = state.dice ? "postRoll" : "preRoll";
+}
+
+function assertCanPlayDevCard(state: GameState, player: Player, card: DevCardType): void {
+  assert(
+    state.turnPhase === "preRoll" || state.turnPhase === "postRoll",
+    "Cannot play a development card now"
+  );
+  assert(!state.devCardPlayedThisTurn, "Only one development card per turn");
+  assert(player.devCards.includes(card), "You don't have that card");
+}
+
+function consumeDevCard(state: GameState, player: Player, card: DevCardType): void {
+  player.devCards.splice(player.devCards.indexOf(card), 1);
+  player.devCardsPlayed.push(card);
+  state.devCardPlayedThisTurn = true;
 }
 
 function applyActionMut(state: GameState, playerId: string, action: Action): void {
   const cp = currentPlayer(state);
 
-  // ── Dev-only cheat actions (bypass all phase guards) ──────────────────────
+  assert(state.phase !== "ended", "The game is over");
+
+  // ── Dev-only cheat actions (GameRoom only allows them in the devtest room) ─
   if (action.type === "devGrant") {
+    assertResource(action.resource);
     const granter = state.players.find((p) => p.id === playerId);
     if (granter) granter.resources[action.resource] = (granter.resources[action.resource] ?? 0) + 1;
     return;
@@ -313,7 +360,7 @@ function applyActionMut(state: GameState, playerId: string, action: Action): voi
       assert(cp.id === playerId, "Not your turn");
       assert(state.lastSetupSettlementVertex !== null, "Place settlement first");
 
-      const validEdges = validInitialRoadEdges(state, playerId, state.lastSetupSettlementVertex!);
+      const validEdges = validInitialRoadEdges(state, state.lastSetupSettlementVertex!);
       assert(validEdges.includes(action.edgeId), "Invalid road location");
       assert(cp.remainingRoads > 0, "No roads left");
 
@@ -337,15 +384,13 @@ function applyActionMut(state: GameState, playerId: string, action: Action): voi
     const required = state.pendingDiscards[playerId];
     assert(required !== undefined, "You don't need to discard");
 
-    const discardCount = RESOURCE_TYPES.reduce((s, r) => s + (action.resources[r] ?? 0), 0);
+    const discarded = parseBundle(action.resources);
+    const discardCount = totalResources(discarded);
     assert(discardCount === required, `Must discard exactly ${required} cards`);
-    assert(
-      RESOURCE_TYPES.every((r) => (action.resources[r] ?? 0) <= player.resources[r]),
-      "Not enough resources to discard"
-    );
+    assert(hasResources(player, discarded), "Not enough resources to discard");
 
-    subtractResources(player.resources, action.resources);
-    addResources(state.bank, action.resources);
+    subtractResources(player.resources, discarded);
+    addResources(state.bank, discarded);
     delete state.pendingDiscards[playerId];
     log(state, `${player.name} discards ${discardCount} card(s)`);
 
@@ -360,6 +405,13 @@ function applyActionMut(state: GameState, playerId: string, action: Action): voi
     assert(state.tradeOffer !== null, "No active trade offer");
     assert(state.tradeOffer!.id === action.offerId, "Trade offer ID mismatch");
     assert(playerId in state.tradeOffer!.responses, "Not a trade target");
+    assert(action.response === "accept" || action.response === "reject", "Invalid response");
+    if (action.response === "accept") {
+      assert(
+        hasResources(getPlayer(state, playerId), state.tradeOffer!.want),
+        "Not enough resources to accept"
+      );
+    }
     state.tradeOffer!.responses[playerId] = action.response;
     return;
   }
@@ -394,7 +446,7 @@ function applyActionMut(state: GameState, playerId: string, action: Action): voi
         }
       } else {
         distributeResources(state, roll);
-        state.turnPhase = "postRoll";
+        resumeTurn(state);
       }
       break;
     }
@@ -414,47 +466,34 @@ function applyActionMut(state: GameState, playerId: string, action: Action): voi
         "Robber must move to a different tile"
       );
 
-      // Remove from current location
-      const current = state.board.tiles.find((t) => t.hasRobber);
-      if (current) current.hasRobber = false;
-
-      // Place on new location
-      const target = state.board.tiles.find(
-        (t) => cubeKey(t.coord) === newKey
-      );
+      const target = state.board.tiles.find((t) => cubeKey(t.coord) === newKey);
       assert(target !== undefined, "Tile not found");
-      target!.hasRobber = true;
-
-      // Find players with buildings adjacent to new robber location
-      const adjacentVertices = hexVertexIds(action.coord);
-      const victims = new Set<string>();
-      for (const v of adjacentVertices) {
-        const building = state.board.buildings[v];
-        if (building && building.playerId !== playerId) {
-          victims.add(building.playerId);
-        }
-      }
-
+      if (currentRobberTile) currentRobberTile.hasRobber = false;
+      target.hasRobber = true;
       log(state, `${cp.name} moves the robber`);
 
-      if (victims.size === 0) {
-        state.turnPhase = "postRoll";
-      } else if (victims.size === 1) {
-        // Auto-steal from only possible victim
-        const victimId = Array.from(victims)[0];
-        stealFrom(state, cp, getPlayer(state, victimId));
-        state.turnPhase = "postRoll";
-      } else {
+      const victims = robberNeighbors(state, playerId)
+        .map((id) => getPlayer(state, id))
+        .filter((p) => totalResources(p.resources) > 0);
+      if (victims.length > 1) {
         state.turnPhase = "stealing";
+      } else {
+        if (victims.length === 1) stealFrom(state, cp, victims[0]);
+        resumeTurn(state);
       }
       break;
     }
 
     case "steal": {
       assert(state.turnPhase === "stealing", "Cannot steal now");
+      assert(
+        robberNeighbors(state, playerId).includes(action.victimId),
+        "That player is not next to the robber"
+      );
       const victim = getPlayer(state, action.victimId);
+      assert(totalResources(victim.resources) > 0, "That player has no cards");
       stealFrom(state, cp, victim);
-      state.turnPhase = "postRoll";
+      resumeTurn(state);
       break;
     }
 
@@ -472,7 +511,6 @@ function applyActionMut(state: GameState, playerId: string, action: Action): voi
       state.history.buildEvents.push({ turn: state.turnNumber, playerId, building: "settlement" });
       log(state, `${cp.name} builds a settlement`);
       updateLongestRoad(state);
-      checkWinner(state);
       break;
     }
 
@@ -490,7 +528,6 @@ function applyActionMut(state: GameState, playerId: string, action: Action): voi
       cp.remainingSettlements++;
       state.history.buildEvents.push({ turn: state.turnNumber, playerId, building: "city" });
       log(state, `${cp.name} builds a city`);
-      checkWinner(state);
       break;
     }
 
@@ -517,11 +554,12 @@ function applyActionMut(state: GameState, playerId: string, action: Action): voi
 
       if (isRoadBuilding) {
         state.roadBuildingRoadsLeft--;
-        if (state.roadBuildingRoadsLeft === 0) {
-          state.turnPhase = "postRoll";
+        // The second road is forfeited if there is nowhere left to put it.
+        if (state.roadBuildingRoadsLeft === 0 || validRoadEdges(state, playerId).length === 0) {
+          state.roadBuildingRoadsLeft = 0;
+          resumeTurn(state);
         }
       }
-      checkWinner(state);
       break;
     }
 
@@ -541,26 +579,20 @@ function applyActionMut(state: GameState, playerId: string, action: Action): voi
     }
 
     case "playKnight": {
-      assert(state.turnPhase === "preRoll" || state.turnPhase === "postRoll", "Cannot play knight now");
-      assert(cp.devCards.includes("knight"), "No knight card");
-      // Cannot play a card bought this turn
-      const idx = cp.devCards.indexOf("knight");
-      cp.devCards.splice(idx, 1);
-      cp.devCardsPlayed.push("knight");
+      assertCanPlayDevCard(state, cp, "knight");
+      consumeDevCard(state, cp, "knight");
       cp.knightsPlayed++;
+      log(state, `${cp.name} plays a Knight`);
       updateLargestArmy(state, cp);
       state.turnPhase = "movingRobber";
-      log(state, `${cp.name} plays a Knight`);
-      checkWinner(state);
       break;
     }
 
     case "playRoadBuilding": {
-      assert(state.turnPhase === "postRoll", "Roll first");
-      assert(cp.devCards.includes("roadBuilding"), "No road building card");
-      const idx = cp.devCards.indexOf("roadBuilding");
-      cp.devCards.splice(idx, 1);
-      cp.devCardsPlayed.push("roadBuilding");
+      assertCanPlayDevCard(state, cp, "roadBuilding");
+      assert(cp.remainingRoads > 0, "No roads left");
+      assert(validRoadEdges(state, playerId).length > 0, "Nowhere to place a road");
+      consumeDevCard(state, cp, "roadBuilding");
       state.roadBuildingRoadsLeft = Math.min(2, cp.remainingRoads);
       state.turnPhase = "roadBuilding";
       log(state, `${cp.name} plays Road Building`);
@@ -568,32 +600,30 @@ function applyActionMut(state: GameState, playerId: string, action: Action): voi
     }
 
     case "playYearOfPlenty": {
-      assert(state.turnPhase === "postRoll", "Roll first");
-      assert(cp.devCards.includes("yearOfPlenty"), "No year of plenty card");
-      assert(state.bank[action.resource1] > 0, `Bank has no ${action.resource1}`);
-      assert(state.bank[action.resource2] > 0, `Bank has no ${action.resource2}`);
-      const idx = cp.devCards.indexOf("yearOfPlenty");
-      cp.devCards.splice(idx, 1);
-      cp.devCardsPlayed.push("yearOfPlenty");
-      cp.resources[action.resource1]++;
-      state.bank[action.resource1]--;
-      cp.resources[action.resource2]++;
-      state.bank[action.resource2]--;
-      log(state, `${cp.name} plays Year of Plenty (${action.resource1}, ${action.resource2})`);
+      assertCanPlayDevCard(state, cp, "yearOfPlenty");
+      const picks = [action.resource1, action.resource2];
+      for (const r of picks) {
+        assertResource(r);
+        const wanted = picks.filter((p) => p === r).length;
+        assert(state.bank[r] >= wanted, `The bank doesn't have ${wanted} ${r}`);
+      }
+      consumeDevCard(state, cp, "yearOfPlenty");
+      for (const r of picks) {
+        cp.resources[r]++;
+        state.bank[r]--;
+      }
+      log(state, `${cp.name} plays Year of Plenty (${picks.join(", ")})`);
       break;
     }
 
     case "playMonopoly": {
-      assert(state.turnPhase === "postRoll", "Roll first");
-      assert(cp.devCards.includes("monopoly"), "No monopoly card");
-      const idx = cp.devCards.indexOf("monopoly");
-      cp.devCards.splice(idx, 1);
-      cp.devCardsPlayed.push("monopoly");
+      assertCanPlayDevCard(state, cp, "monopoly");
+      assertResource(action.resource);
+      consumeDevCard(state, cp, "monopoly");
       let total = 0;
       for (const p of state.players) {
         if (p.id === playerId) continue;
-        const amount = p.resources[action.resource];
-        total += amount;
+        total += p.resources[action.resource];
         p.resources[action.resource] = 0;
       }
       cp.resources[action.resource] += total;
@@ -603,6 +633,9 @@ function applyActionMut(state: GameState, playerId: string, action: Action): voi
 
     case "bankTrade": {
       assert(state.turnPhase === "postRoll", "Roll first");
+      assertResource(action.give);
+      assertResource(action.want);
+      assert(action.give !== action.want, "Pick two different resources");
       const ratio = tradeRatioForResource(state, playerId, action.give);
       assert(action.amount === ratio, `Trade ratio for ${action.give} is ${ratio}:1`);
       assert(cp.resources[action.give] >= ratio, "Not enough resources");
@@ -617,7 +650,17 @@ function applyActionMut(state: GameState, playerId: string, action: Action): voi
 
     case "offerTrade": {
       assert(state.turnPhase === "postRoll", "Roll first");
-      assert(hasResources(cp, action.give), "Not enough resources to offer");
+      const give = parseBundle(action.give);
+      const want = parseBundle(action.want);
+      assert(
+        totalResources(give) > 0 && totalResources(want) > 0,
+        "Both sides of a trade need at least one card"
+      );
+      assert(
+        RESOURCE_TYPES.every((r) => give[r] === 0 || want[r] === 0),
+        "Cannot trade a resource for itself"
+      );
+      assert(hasResources(cp, give), "Not enough resources to offer");
       const responses: Record<string, "accept" | "reject" | null> = {};
       for (const p of state.players) {
         if (p.id !== playerId) responses[p.id] = null;
@@ -625,8 +668,8 @@ function applyActionMut(state: GameState, playerId: string, action: Action): voi
       state.tradeOffer = {
         id: `trade-${Date.now()}`,
         fromPlayerId: playerId,
-        give: action.give,
-        want: action.want,
+        give,
+        want,
         responses,
       };
       log(state, `${cp.name} offers a trade`);
@@ -634,7 +677,7 @@ function applyActionMut(state: GameState, playerId: string, action: Action): voi
     }
 
     case "acceptTrade": {
-      assert(cp.id === playerId, "Only current player accepts trades");
+      assert(state.turnPhase === "postRoll", "Cannot trade now");
       assert(state.tradeOffer !== null, "No active trade");
       const offer = state.tradeOffer!;
       const partner = getPlayer(state, action.partnerId);
@@ -668,6 +711,7 @@ function applyActionMut(state: GameState, playerId: string, action: Action): voi
       state.turnNumber++;
 
       state.dice = null;
+      state.devCardPlayedThisTurn = false;
       state.currentPlayerIndex = (state.currentPlayerIndex + 1) % state.players.length;
       state.turnPhase = "preRoll";
       const next = currentPlayer(state);
@@ -683,12 +727,10 @@ function applyActionMut(state: GameState, playerId: string, action: Action): voi
 // ── Steal helper ──────────────────────────────────────────────────────────────
 
 function stealFrom(state: GameState, thief: Player, victim: Player): void {
-  const available = RESOURCE_TYPES.filter((r) => victim.resources[r] > 0);
-  if (available.length === 0) {
-    log(state, `${victim.name} has no resources to steal`);
-    return;
-  }
-  const resource = available[Math.floor(Math.random() * available.length)];
+  // Drawn from the hand, so each card is equally likely, not each resource type.
+  const hand = RESOURCE_TYPES.flatMap((r) => Array<ResourceType>(victim.resources[r]).fill(r));
+  if (hand.length === 0) return;
+  const resource = hand[Math.floor(Math.random() * hand.length)];
   victim.resources[resource]--;
   thief.resources[resource]++;
   thief.stats.stolenByMe++;
@@ -700,7 +742,7 @@ function stealFrom(state: GameState, thief: Player, victim: Player): void {
 
 export function createGame(
   gameId: string,
-  players: Array<{ id: string; name: string; color: import("./types.js").PlayerColor }>,
+  players: Array<{ id: string; name: string; color: PlayerColor }>,
   layout: BoardLayout
 ): GameState {
   const emptyResources = (): Resources =>
@@ -731,6 +773,7 @@ export function createGame(
     connected: true,
   }));
 
+  const bankSize = layout.bankPerResource ?? BANK_PER_RESOURCE;
   const setupOrder = gamePlayers.map((p) => p.id);
 
   return {
@@ -742,13 +785,14 @@ export function createGame(
     currentPlayerIndex: 0,
     board: generateBoard(layout),
     dice: null,
-    bank: { ...BANK_INITIAL },
-    devCardDeck: buildDevDeck(),
+    bank: { wood: bankSize, brick: bankSize, wheat: bankSize, ore: bankSize, sheep: bankSize },
+    devCardDeck: buildDevDeck(layout.devCardCounts ?? DEV_CARD_COUNTS),
     largestArmyPlayerId: null,
     longestRoadPlayerId: null,
     tradeOffer: null,
     pendingDiscards: {},
     roadBuildingRoadsLeft: 0,
+    devCardPlayedThisTurn: false,
     winnerId: null,
     log: ["Game started!"],
     setupOrder,

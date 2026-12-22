@@ -94,8 +94,9 @@ export const DEV_CARD_COUNTS: Record<DevCardType, number> = {
 
 // ── Players ───────────────────────────────────────────────────────────────────
 
-export type PlayerColor = "red" | "blue" | "green" | "orange";
-export const PLAYER_COLORS: PlayerColor[] = ["red", "blue", "green", "orange"];
+export type PlayerColor = "red" | "blue" | "green" | "orange" | "purple" | "pink";
+/** One per seat, so its length is the most players any layout can support. */
+export const PLAYER_COLORS: PlayerColor[] = ["red", "blue", "green", "orange", "purple", "pink"];
 
 export interface PlayerStats {
   resourcesGained: Resources;
@@ -200,6 +201,10 @@ export interface BoardLayout {
   terrainDistribution: TerrainType[];
   numberDistribution: number[];
   ports: PortDef[];
+  /** Bank size per resource. Defaults to 19 (the base game). */
+  bankPerResource?: number;
+  /** Dev card deck composition. Defaults to the 25-card base deck. */
+  devCardCounts?: Record<DevCardType, number>;
 }
 
 // ── Game History ─────────────────────────────────────────────────────────────
@@ -232,6 +237,8 @@ export interface GameState {
   pendingDiscards: Record<string, number>; // playerId -> cards to discard
   /** Remaining free roads when road-building card is active. */
   roadBuildingRoadsLeft: number;
+  /** Only one development card may be played per turn. */
+  devCardPlayedThisTurn: boolean;
   winnerId: string | null;
   log: string[];
   /** Setup phase tracking: goes 1st→last→last→1st (snake draft). */
@@ -256,10 +263,18 @@ export interface ChatMessage {
   timestamp: number;
 }
 
+export interface LobbyPlayer {
+  id: string;
+  name: string;
+  color: PlayerColor;
+}
+
 export interface ServerToClientEvents {
+  /** Sent to a client whenever its joinRoom succeeds, including on reconnect. */
+  roomJoined: (room: { players: LobbyPlayer[]; layoutId: string; started: boolean }) => void;
   gameState: (state: ClientGameState) => void;
   error: (message: string) => void;
-  playerJoined: (player: { id: string; name: string; color: PlayerColor }) => void;
+  playerJoined: (player: LobbyPlayer) => void;
   playerLeft: (playerId: string) => void;
   layoutChanged: (layoutId: string) => void;
   gameStarted: () => void;
@@ -276,10 +291,19 @@ export interface ClientToServerEvents {
 }
 
 /**
- * Game state sent to clients — dev card deck is hidden (only count exposed),
- * other players' hand sizes are shown but not contents.
+ * A player as seen by one client. For opponents, `resources` is zeroed and dev
+ * card contents are replaced; use `resourceCount` for hand size.
  */
-export interface ClientGameState extends Omit<GameState, "devCardDeck"> {
+export interface ClientPlayer extends Player {
+  resourceCount: number;
+}
+
+/**
+ * Game state sent to clients. The dev card deck is reduced to a count and
+ * opponents' hands are hidden until the game ends.
+ */
+export interface ClientGameState extends Omit<GameState, "devCardDeck" | "players"> {
+  players: ClientPlayer[];
   devCardDeckSize: number;
   /** Current client's player ID. */
   myPlayerId: string;
@@ -287,13 +311,8 @@ export interface ClientGameState extends Omit<GameState, "devCardDeck"> {
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-export const BANK_INITIAL: Resources = {
-  wood: 19,
-  brick: 19,
-  wheat: 19,
-  ore: 19,
-  sheep: 19,
-};
+/** Base-game bank size per resource. Layouts can override it. */
+export const BANK_PER_RESOURCE = 19;
 
 export const BUILDING_COSTS: Record<
   "settlement" | "city" | "road" | "devCard",

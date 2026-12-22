@@ -1,14 +1,31 @@
-import type { Action, ClientGameState, GameState, PlayerColor } from "@hexlands/shared";
-import { applyAction, createGame, DEFAULT_LAYOUT_ID, LAYOUTS, PLAYER_COLORS } from "@hexlands/shared";
+import type { Action, ClientGameState, GameState, LobbyPlayer } from "@hexlands/shared";
+import {
+  applyAction,
+  autoAction,
+  createGame,
+  DEFAULT_LAYOUT_ID,
+  LAYOUTS,
+  PLAYER_COLORS,
+  totalResources,
+} from "@hexlands/shared";
 import type { Server, Socket } from "socket.io";
 import { loadRoom, saveRoom } from "./redis.js";
 
-interface RoomPlayer {
-  id: string;
-  name: string;
-  color: PlayerColor;
+interface RoomPlayer extends LobbyPlayer {
+  /** Empty while the player has no live connection. */
   socketId: string;
 }
+
+interface SavedRoom {
+  state: GameState;
+  players: LobbyPlayer[];
+}
+
+/** How long a dropped player has to reconnect before the game goes on without them. */
+export const RECONNECT_GRACE_MS = 60_000;
+
+/** The only room where the resource-granting test action is allowed. */
+const DEV_ROOM_ID = "devtest";
 
 export class GameRoom {
   readonly id: string;
@@ -16,6 +33,12 @@ export class GameRoom {
   private state: GameState | null = null;
   private io: Server;
   private layoutId: string;
+  /** Running reconnect countdowns, by player ID. */
+  private graceTimers = new Map<string, NodeJS.Timeout>();
+  /** Players who left or ran out of time. Their forced moves are played for them. */
+  private away = new Set<string>();
+  /** When the last player disconnected, or null while anyone is connected. */
+  private emptySince: number | null = Date.now();
 
   constructor(id: string, io: Server, layoutId = DEFAULT_LAYOUT_ID) {
     this.id = id;
@@ -23,154 +46,236 @@ export class GameRoom {
     this.layoutId = LAYOUTS[layoutId] ? layoutId : DEFAULT_LAYOUT_ID;
   }
 
-  setLayout(layoutId: string): string | null {
-    if (this.hasStarted) return "Cannot change layout after game has started";
-    if (!LAYOUTS[layoutId]) return `Unknown layout: ${layoutId}`;
-    this.layoutId = layoutId;
-    return null;
-  }
-
   get playerCount(): number {
     return this.players.length;
-  }
-
-  getRoomPlayers(): Array<{ id: string; name: string; color: PlayerColor }> {
-    return this.players.map((p) => ({ id: p.id, name: p.name, color: p.color }));
-  }
-
-  getPlayerBySocket(socketId: string): { id: string; name: string; color: PlayerColor } | undefined {
-    const p = this.players.find((p) => p.socketId === socketId);
-    return p ? { id: p.id, name: p.name, color: p.color } : undefined;
   }
 
   get hasStarted(): boolean {
     return this.state !== null;
   }
 
-  addPlayer(socket: Socket, name: string, playerId: string): { player: RoomPlayer; reconnected: boolean } | string {
-    if (this.hasStarted) {
-      const existing = this.players.find((p) => p.id === playerId);
-      if (!existing) return "Game already started";
-
-      // Reconnect: swap in the new socket
-      existing.socketId = socket.id;
-      if (this.state) {
-        const p = this.state.players.find((p) => p.id === playerId);
-        if (p) p.connected = true;
-        this.io.to(socket.id).emit("gameState", this.toClientState(this.state, playerId));
-        this.broadcast();
-      }
-      return { player: existing, reconnected: true };
-    }
-
-    // Deduplicate: same player rejoining before game starts (e.g. page refresh or React StrictMode)
-    const existing = this.players.find((p) => p.id === playerId);
-    if (existing) {
-      existing.socketId = socket.id;
-      return { player: existing, reconnected: false };
-    }
-
-    if (this.players.length >= 4) return "Room is full";
-
-    const usedColors = new Set(this.players.map((p) => p.color));
-    const color = PLAYER_COLORS.find((c) => !usedColors.has(c))!;
-    const player: RoomPlayer = { id: playerId, name, color, socketId: socket.id };
-    this.players.push(player);
-    return { player, reconnected: false };
+  get currentLayoutId(): string {
+    return this.layoutId;
   }
 
-  removePlayer(socketId: string): void {
-    const player = this.players.find((p) => p.socketId === socketId);
-    if (!player) return;
-
-    if (this.state) {
-      const p = this.state.players.find((p) => p.id === player.id);
-      if (p) p.connected = false;
-
-      // If the game is still active and only one player remains connected, they win
-      if (this.state.phase !== "ended") {
-        const connected = this.state.players.filter((p) => p.connected);
-        if (connected.length === 1) {
-          this.state.winnerId = connected[0].id;
-          this.state.phase = "ended";
-          this.state.log.push(`${connected[0].name} wins — all other players disconnected!`);
-        }
-      }
-
-      this.broadcast();
-    } else {
-      this.players = this.players.filter((p) => p.socketId !== socketId);
-      this.io.to(this.id).emit("playerLeft", player.id);
-    }
+  /** True if nobody has been connected for at least `ms`. */
+  isIdle(ms: number): boolean {
+    return this.emptySince !== null && Date.now() - this.emptySince >= ms;
   }
 
-  restartGame(socketId: string): string | null {
-    if (!this.hasStarted) return "Game not started";
-    if (!this.players.find((p) => p.socketId === socketId)) return "Not in room";
+  getRoomPlayers(): LobbyPlayer[] {
+    return this.players.map(({ id, name, color }) => ({ id, name, color }));
+  }
 
-    const layout = LAYOUTS[this.layoutId];
-    this.state = createGame(
-      this.id,
-      this.players.map((p) => ({ id: p.id, name: p.name, color: p.color })),
-      layout
-    );
-    this.broadcast();
+  getPlayerBySocket(socketId: string): LobbyPlayer | undefined {
+    return this.players.find((p) => p.socketId === socketId);
+  }
+
+  // ── Lobby ───────────────────────────────────────────────────────────────────
+
+  setLayout(layoutId: string): string | null {
+    if (this.hasStarted) return "Cannot change layout after game has started";
+    const layout = Object.hasOwn(LAYOUTS, layoutId) ? LAYOUTS[layoutId] : undefined;
+    if (!layout) return `Unknown layout: ${layoutId}`;
+    if (this.players.length > layout.players.max) {
+      return `${layout.label} fits at most ${layout.players.max} players`;
+    }
+    this.layoutId = layoutId;
     return null;
   }
 
   startGame(socketId: string): string | null {
     if (this.hasStarted) return "Already started";
     if (this.players.length < 2) return "Need at least 2 players";
-    if (!this.players.find((p) => p.socketId === socketId)) return "Not in room";
+    if (!this.getPlayerBySocket(socketId)) return "Not in room";
+    this.newGame();
+    return null;
+  }
 
-    const layout = LAYOUTS[this.layoutId];
-    this.state = createGame(
-      this.id,
-      this.players.map((p) => ({ id: p.id, name: p.name, color: p.color })),
-      layout
-    );
+  restartGame(socketId: string): string | null {
+    if (!this.hasStarted) return "Game not started";
+    if (!this.getPlayerBySocket(socketId)) return "Not in room";
+    // Players who have left lose their seat; ones still in their grace period keep it.
+    const staying = this.players.filter((p) => !this.away.has(p.id));
+    if (staying.length < 2) return "Need at least 2 players";
+    this.players = staying;
+    this.away.clear();
+    this.newGame();
+    return null;
+  }
+
+  private newGame(): void {
+    this.state = createGame(this.id, this.getRoomPlayers(), LAYOUTS[this.layoutId]);
+    for (const p of this.state.players) {
+      p.connected = this.players.some((rp) => rp.id === p.id && rp.socketId !== "");
+    }
+    this.broadcast();
+  }
+
+  // ── Connections ─────────────────────────────────────────────────────────────
+
+  addPlayer(
+    socket: Socket,
+    name: string,
+    playerId: string
+  ): { player: LobbyPlayer; reconnected: boolean } | string {
+    const existing = this.players.find((p) => p.id === playerId);
+
+    if (this.state) {
+      if (!existing) return "Game already started";
+      const wasEmpty = this.emptySince !== null;
+      existing.socketId = socket.id;
+      this.emptySince = null;
+      this.clearGrace(playerId);
+      this.away.delete(playerId);
+      this.setConnected(playerId, true);
+      if (wasEmpty) {
+        // Everyone was gone (or the server restarted), so give the others time to return.
+        for (const p of this.players) if (p.socketId === "") this.startGrace(p.id);
+      }
+      this.broadcast();
+      return { player: existing, reconnected: true };
+    }
+
+    // The same player rejoining before the game starts (page refresh, StrictMode)
+    if (existing) {
+      existing.socketId = socket.id;
+      return { player: existing, reconnected: false };
+    }
+
+    if (this.players.length >= LAYOUTS[this.layoutId].players.max) return "Room is full";
+
+    const usedColors = new Set(this.players.map((p) => p.color));
+    const color = PLAYER_COLORS.find((c) => !usedColors.has(c))!;
+    const player: RoomPlayer = { id: playerId, name, color, socketId: socket.id };
+    this.players.push(player);
+    this.emptySince = null;
+    return { player, reconnected: false };
+  }
+
+  /**
+   * Handle a closed connection. A player who left on purpose is away at once.
+   * One who dropped (refresh, lost signal) first gets a grace period.
+   */
+  removePlayer(socketId: string, leftOnPurpose = false): void {
+    const player = this.players.find((p) => p.socketId === socketId);
+    if (!player) return;
+    player.socketId = "";
+
+    if (!this.state) {
+      this.players = this.players.filter((p) => p !== player);
+      this.io.to(this.id).emit("playerLeft", player.id);
+    }
+    if (this.players.every((p) => p.socketId === "")) this.emptySince = Date.now();
+    if (!this.state) return;
+
+    this.setConnected(player.id, false);
+    if (leftOnPurpose) {
+      this.markAway(player.id);
+    } else {
+      this.startGrace(player.id);
+      this.broadcast();
+    }
+  }
+
+  /** Stop timers so a discarded room can be garbage collected. */
+  dispose(): void {
+    for (const id of [...this.graceTimers.keys()]) this.clearGrace(id);
+  }
+
+  private setConnected(playerId: string, connected: boolean): void {
+    const p = this.state?.players.find((p) => p.id === playerId);
+    if (p) p.connected = connected;
+  }
+
+  private startGrace(playerId: string): void {
+    this.clearGrace(playerId);
+    this.away.delete(playerId);
+    const timer = setTimeout(() => this.markAway(playerId), RECONNECT_GRACE_MS);
+    timer.unref();
+    this.graceTimers.set(playerId, timer);
+  }
+
+  private clearGrace(playerId: string): void {
+    clearTimeout(this.graceTimers.get(playerId));
+    this.graceTimers.delete(playerId);
+  }
+
+  private markAway(playerId: string): void {
+    this.clearGrace(playerId);
+    this.away.add(playerId);
+    if (!this.state) return;
+
+    const remaining = this.players.filter((p) => !this.away.has(p.id));
+    if (this.state.phase !== "ended" && remaining.length === 1 && remaining[0].socketId !== "") {
+      this.state.winnerId = remaining[0].id;
+      this.state.phase = "ended";
+      this.state.log.push(`${remaining[0].name} wins — all other players left!`);
+    }
+    this.playForAwayPlayers();
+    this.broadcast();
+  }
+
+  // ── Actions ─────────────────────────────────────────────────────────────────
+
+  handleAction(socketId: string, action: Action): string | null {
+    if (!this.state) return "Game not started";
+    const player = this.getPlayerBySocket(socketId);
+    if (!player) return "Not in room";
+
+    try {
+      if (action.type === "devGrant" && this.id !== DEV_ROOM_ID) return "Invalid action";
+      this.state = applyAction(this.state, player.id, action);
+    } catch (err) {
+      return typeof err === "string" ? err : "Invalid action";
+    }
+    this.playForAwayPlayers();
     this.broadcast();
     return null;
   }
 
-  handleAction(socketId: string, action: Action): string | null {
-    if (!this.state) return "Game not started";
-    const player = this.players.find((p) => p.socketId === socketId);
-    if (!player) return "Not in room";
-
-    try {
-      this.state = applyAction(this.state, player.id, action);
-      this.broadcast();
-      return null;
-    } catch (err) {
-      return typeof err === "string" ? err : "Invalid action";
+  /** Make the forced moves of away players until the game waits on someone present. */
+  private playForAwayPlayers(): void {
+    // With nobody connected the game pauses instead of playing itself.
+    if (this.away.size === 0 || this.players.every((p) => p.socketId === "")) return;
+    let moved = true;
+    while (moved && this.state && this.state.phase !== "ended") {
+      moved = false;
+      for (const id of this.away) {
+        const action: Action | null = autoAction(this.state, id);
+        if (!action) continue;
+        this.state = applyAction(this.state, id, action);
+        moved = true;
+      }
+      // Everyone remaining may be mid-grace; stop once all seats are away.
+      if (this.away.size === this.players.length) return;
     }
   }
 
-  /** Broadcast game state to all sockets in the room, personalised per player. */
+  // ── State sync ──────────────────────────────────────────────────────────────
+
+  /** Send each connected player their own view of the game, and persist it. */
   private broadcast(): void {
     if (!this.state) return;
 
-    for (const roomPlayer of this.players) {
-      const clientState = this.toClientState(this.state, roomPlayer.id);
-      this.io.to(roomPlayer.socketId).emit("gameState", clientState);
+    for (const { id, socketId } of this.players) {
+      if (socketId) this.io.to(socketId).emit("gameState", this.toClientState(this.state, id));
     }
 
-    // Fire-and-forget persistence — errors are logged inside saveRoom
-    saveRoom(this.id, {
-      state: this.state,
-      players: this.players.map(({ id, name, color }) => ({ id, name, color })),
-    }).catch(() => undefined);
+    // Fire-and-forget: saveRoom logs its own errors.
+    const saved: SavedRoom = { state: this.state, players: this.getRoomPlayers() };
+    void saveRoom(this.id, saved);
   }
 
-  /** Restore a room from Redis. Returns null if nothing stored. */
+  /** Restore a room from Redis. Returns null if nothing is stored. */
   static async load(roomId: string, io: Server): Promise<GameRoom | null> {
-    const data = await loadRoom(roomId) as { state: GameState; players: Array<{ id: string; name: string; color: PlayerColor }> } | null;
-    if (!data?.state || !data?.players) return null;
+    const data = (await loadRoom(roomId)) as SavedRoom | null;
+    if (!data?.state || !data.players) return null;
 
-    const room = new GameRoom(roomId, io);
+    const room = new GameRoom(roomId, io, data.state.layoutId);
     room.state = data.state;
-    // socketIds are session-specific — they'll be filled in as players reconnect
+    // Nobody is connected yet; sockets are filled in as players return.
+    for (const p of room.state.players) p.connected = false;
     room.players = data.players.map((p) => ({ ...p, socketId: "" }));
     console.log(`  [redis] restored room ${roomId} (${room.players.length} players, phase=${data.state.phase})`);
     return room;
@@ -178,16 +283,18 @@ export class GameRoom {
 
   /** Strip hidden information for the receiving player. */
   private toClientState(state: GameState, forPlayerId: string): ClientGameState {
-    const gameEnded = state.phase === "ended";
+    const { devCardDeck, ...visible } = state;
     return {
-      ...state,
-      devCardDeckSize: state.devCardDeck.length,
+      ...visible,
+      devCardDeckSize: devCardDeck.length,
       myPlayerId: forPlayerId,
       players: state.players.map((p) => {
-        if (p.id === forPlayerId || gameEnded) return p;
-        // Hide dev card contents from other players (keep count only)
+        const resourceCount = totalResources(p.resources);
+        if (p.id === forPlayerId || state.phase === "ended") return { ...p, resourceCount };
         return {
           ...p,
+          resourceCount,
+          resources: { wood: 0, brick: 0, wheat: 0, ore: 0, sheep: 0 },
           devCards: Array(p.devCards.length).fill("unknown") as never,
           devCardsBoughtThisTurn: Array(p.devCardsBoughtThisTurn.length).fill("unknown") as never,
         };

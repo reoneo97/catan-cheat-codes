@@ -1,25 +1,10 @@
 import React, { useState } from "react";
 import type { ClientGameState, ResourceType } from "@hexlands/shared";
-import { RESOURCE_TYPES } from "@hexlands/shared";
+import { RESOURCE_TYPES, tradeRatioForResource } from "@hexlands/shared";
 import { useGameStore } from "../store.js";
+import { RESOURCE_EMOJI } from "../theme.js";
 
 type PartialRes = Partial<Record<ResourceType, number>>;
-
-const EMOJI: Record<ResourceType, string> = {
-  wood: "🌲", brick: "🧱", wheat: "🌾", ore: "⛰️", sheep: "🐑",
-};
-
-function portRatio(state: ClientGameState, playerId: string, resource: ResourceType): number {
-  let ratio = 4;
-  for (const [vid, building] of Object.entries(state.board.buildings)) {
-    if (building.playerId !== playerId) continue;
-    const port = state.board.ports.find((p) => p.vertices.includes(vid as any));
-    if (!port) continue;
-    if (port.resource === resource) ratio = Math.min(ratio, port.ratio);
-    if (port.resource === "generic") ratio = Math.min(ratio, port.ratio);
-  }
-  return ratio;
-}
 
 // ── Resource counter row ──────────────────────────────────────────────────────
 
@@ -69,7 +54,7 @@ function ResPicker({
                 padding: "3px 5px",
               }}
             >
-              <span style={{ fontSize: 16 }}>{EMOJI[r]}</span>
+              <span style={{ fontSize: 16 }}>{RESOURCE_EMOJI[r]}</span>
               <button style={btnStyle(val > 0)} onClick={() => onChange(r, -1)} disabled={val <= 0}>−</button>
               <span style={{ fontSize: 12, fontWeight: "bold", minWidth: 14, textAlign: "center", color: val > 0 ? accent : "#444" }}>
                 {val}
@@ -91,7 +76,7 @@ function BankTrade({ state }: { state: ClientGameState }) {
   const [want, setWant] = useState<ResourceType | null>(null);
 
   const me = state.players.find((p) => p.id === state.myPlayerId)!;
-  const ratio = give ? portRatio(state, state.myPlayerId, give) : 4;
+  const ratio = give ? tradeRatioForResource(state, state.myPlayerId, give) : 4;
   const canTrade =
     give && want && give !== want &&
     (me.resources[give] ?? 0) >= ratio &&
@@ -114,12 +99,12 @@ function BankTrade({ state }: { state: ClientGameState }) {
         <div style={{ fontSize: 11, color: "#666", marginBottom: 4, textTransform: "uppercase", letterSpacing: "0.06em" }}>Give</div>
         <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
           {RESOURCE_TYPES.map((r) => {
-            const r2 = portRatio(state, state.myPlayerId, r);
+            const r2 = tradeRatioForResource(state, state.myPlayerId, r);
             const has = (me.resources[r] ?? 0) >= r2;
             return (
               <button key={r} style={chipStyle(give === r, has)} disabled={!has}
                 onClick={() => setGive(give === r ? null : r)}>
-                {EMOJI[r]} {r2}:1
+                {RESOURCE_EMOJI[r]} {r2}:1
               </button>
             );
           })}
@@ -134,7 +119,7 @@ function BankTrade({ state }: { state: ClientGameState }) {
             return (
               <button key={r} style={chipStyle(want === r, ok)} disabled={!ok}
                 onClick={() => setWant(want === r ? null : r)}>
-                {EMOJI[r]}
+                {RESOURCE_EMOJI[r]}
               </button>
             );
           })}
@@ -150,7 +135,7 @@ function BankTrade({ state }: { state: ClientGameState }) {
           setWant(null);
         }}
       >
-        Trade {give ? `${ratio}×${EMOJI[give]}` : "?"} → {want ? EMOJI[want] : "?"}
+        Trade {give ? `${ratio}×${RESOURCE_EMOJI[give]}` : "?"} → {want ? RESOURCE_EMOJI[want] : "?"}
       </button>
     </div>
   );
@@ -166,9 +151,11 @@ function PlayerTradeForm({ state }: { state: ClientGameState }) {
   const me = state.players.find((p) => p.id === state.myPlayerId)!;
 
   function changeGive(r: ResourceType, delta: number) {
+    if (delta > 0) setWant((w) => ({ ...w, [r]: 0 })); // a resource can't be on both sides
     setGive((g) => ({ ...g, [r]: Math.max(0, Math.min(me.resources[r] ?? 0, (g[r] ?? 0) + delta)) }));
   }
   function changeWant(r: ResourceType, delta: number) {
+    if (delta > 0) setGive((g) => ({ ...g, [r]: 0 }));
     setWant((w) => ({ ...w, [r]: Math.max(0, Math.min(9, (w[r] ?? 0) + delta)) }));
   }
 

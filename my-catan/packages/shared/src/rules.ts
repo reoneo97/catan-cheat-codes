@@ -3,15 +3,18 @@
  * All functions return true if the move is legal given the current game state.
  */
 
-import type { GameState, Player, Resources, ResourceType, VertexId, EdgeId, CubeCoord } from "./types.js";
-import { BUILDING_COSTS, RESOURCE_TYPES, MAX_HAND_SIZE_BEFORE_DISCARD } from "./types.js";
-import { hexVertexIds, edgeVertices, edgeHexKeys } from "./hex.js";
+import type { Board, Player, Resources, ResourceType, VertexId, EdgeId } from "./types.js";
+import { RESOURCE_TYPES } from "./types.js";
+import { hexVertexIds, edgeEndVertices } from "./hex.js";
 import {
+  allBoardEdgeIds,
   allBoardVertexIds,
   boardAdjacentVertices,
   boardAdjacentEdges,
-  isLandHex,
 } from "./board.js";
+
+/** Placement rules only need the board, so they accept server and client state alike. */
+type HasBoard = { board: Board };
 
 // ── Resource helpers ──────────────────────────────────────────────────────────
 
@@ -32,7 +35,7 @@ export function totalResources(resources: Resources): number {
  * 3. The player has a road leading there (waived during setup).
  */
 export function canPlaceSettlement(
-  state: GameState,
+  state: HasBoard,
   playerId: string,
   vertexId: VertexId,
   ignoreRoadRule = false
@@ -51,7 +54,7 @@ export function canPlaceSettlement(
 }
 
 /** Valid initial settlement vertices: no road rule, just distance rule. */
-export function validInitialSettlementVertices(state: GameState): VertexId[] {
+export function validInitialSettlementVertices(state: HasBoard): VertexId[] {
   return allBoardVertexIds(state.board).filter((v) =>
     canPlaceSettlement(state, "", v, true)
   );
@@ -59,7 +62,7 @@ export function validInitialSettlementVertices(state: GameState): VertexId[] {
 
 // ── City upgrade ──────────────────────────────────────────────────────────────
 
-export function canPlaceCity(state: GameState, playerId: string, vertexId: VertexId): boolean {
+export function canPlaceCity(state: HasBoard, playerId: string, vertexId: VertexId): boolean {
   const building = state.board.buildings[vertexId];
   return building?.playerId === playerId && building.type === "settlement";
 }
@@ -68,33 +71,19 @@ export function canPlaceCity(state: GameState, playerId: string, vertexId: Verte
 
 /**
  * A road can be placed on an edge if:
- * 1. No road already there.
- * 2. Both hexes of the edge are land (no coastal roads).
- * 3. At least one endpoint vertex connects to the player's network,
- *    and that endpoint is not blocked by an opponent building.
+ * 1. It is an edge of the board (coastal edges count) with no road on it.
+ * 2. At least one endpoint connects to the player's network and is not
+ *    blocked by an opponent's building.
  */
-export function canPlaceRoad(
-  state: GameState,
-  playerId: string,
-  edgeIdStr: EdgeId
-): boolean {
-  const { board } = state;
+export function canPlaceRoad(state: HasBoard, playerId: string, edgeId: EdgeId): boolean {
+  if (!allBoardEdgeIds(state.board).includes(edgeId)) return false;
+  if (state.board.roads[edgeId]) return false;
+  return edgeEndVertices(edgeId).some((v) => vertexConnectsRoadForPlayer(state, playerId, v));
+}
 
-  if (board.roads[edgeIdStr]) return false;
-
-  const [h1Key, h2Key] = edgeHexKeys(edgeIdStr);
-  const parse = (k: string): CubeCoord => {
-    const [q, r, s] = k.split(",").map(Number);
-    return { q, r, s };
-  };
-  const coord1 = parse(h1Key);
-  const coord2 = parse(h2Key);
-
-  // At least one hex must be land (coastal edges bordering one sea hex are valid)
-  if (!isLandHex(coord1, board) && !isLandHex(coord2, board)) return false;
-
-  const [v1, v2] = edgeVertices(coord1, coord2);
-  return [v1, v2].some((v) => vertexConnectsRoadForPlayer(state, playerId, v));
+/** Every edge where the player could legally place a road. */
+export function validRoadEdges(state: HasBoard, playerId: string): EdgeId[] {
+  return allBoardEdgeIds(state.board).filter((e) => canPlaceRoad(state, playerId, e));
 }
 
 /**
@@ -103,7 +92,7 @@ export function canPlaceRoad(
  * - The player has an adjacent road and no opponent building blocks it.
  */
 function vertexConnectsRoadForPlayer(
-  state: GameState,
+  state: HasBoard,
   playerId: string,
   vertexId: VertexId
 ): boolean {
@@ -118,8 +107,7 @@ function vertexConnectsRoadForPlayer(
 
 /** Valid initial road edges adjacent to a just-placed setup settlement. */
 export function validInitialRoadEdges(
-  state: GameState,
-  playerId: string,
+  state: HasBoard,
   settlementVertex: VertexId
 ): EdgeId[] {
   return boardAdjacentEdges(settlementVertex, state.board).filter(
@@ -130,56 +118,66 @@ export function validInitialRoadEdges(
 // ── Longest road ──────────────────────────────────────────────────────────────
 
 /**
- * Computes the longest road for a player using DFS.
- * Roads are broken by opponent settlements/cities.
+ * The player's longest continuous road, as edge IDs in order.
+ *
+ * This is a walk that uses each road at most once, so a fork only counts one of
+ * its branches. The walk may end at an opponent's building but not pass it.
  */
-export function longestRoad(state: GameState, playerId: string): number {
-  const { board } = state;
-  const playerRoads = Object.keys(board.roads).filter(
-    (eid) => board.roads[eid].playerId === playerId
-  );
-
-  if (playerRoads.length === 0) return 0;
-
-  let best = 0;
-
-  function dfs(edgeId: string, visited: Set<string>): number {
-    visited.add(edgeId);
-    let max = visited.size;
-
-    const [h1Key, h2Key] = edgeHexKeys(edgeId);
-    const parse = (k: string): CubeCoord => {
-      const [q, r, s] = k.split(",").map(Number);
-      return { q, r, s };
-    };
-    const [v1, v2] = edgeVertices(parse(h1Key), parse(h2Key));
-
-    for (const v of [v1, v2]) {
-      const building = board.buildings[v];
-      if (building && building.playerId !== playerId) continue;
-
-      for (const adjEid of boardAdjacentEdges(v, board)) {
-        if (!visited.has(adjEid) && board.roads[adjEid]?.playerId === playerId) {
-          max = Math.max(max, dfs(adjEid, new Set(visited)));
-        }
-      }
+export function longestRoadPath(state: HasBoard, playerId: string): EdgeId[] {
+  const { roads, buildings } = state.board;
+  const edgesAt = new Map<VertexId, Array<{ edge: EdgeId; to: VertexId }>>();
+  for (const [edge, road] of Object.entries(roads)) {
+    if (road.playerId !== playerId) continue;
+    const [a, b] = edgeEndVertices(edge);
+    for (const [from, to] of [[a, b], [b, a]]) {
+      if (!edgesAt.has(from)) edgesAt.set(from, []);
+      edgesAt.get(from)!.push({ edge, to });
     }
-
-    return max;
   }
 
-  for (const startEdge of playerRoads) {
-    best = Math.max(best, dfs(startEdge, new Set()));
+  let best: EdgeId[] = [];
+  const path: EdgeId[] = [];
+  const used = new Set<EdgeId>();
+
+  function walk(from: VertexId): void {
+    if (path.length > best.length) best = [...path];
+    const building = buildings[from];
+    if (path.length > 0 && building && building.playerId !== playerId) return;
+    for (const { edge, to } of edgesAt.get(from) ?? []) {
+      if (used.has(edge)) continue;
+      used.add(edge);
+      path.push(edge);
+      walk(to);
+      path.pop();
+      used.delete(edge);
+    }
   }
 
+  for (const start of edgesAt.keys()) walk(start);
   return best;
+}
+
+export function longestRoad(state: HasBoard, playerId: string): number {
+  return longestRoadPath(state, playerId).length;
+}
+
+// ── Robber ────────────────────────────────────────────────────────────────────
+
+/** Opponents with a building on the robber's tile, whether or not they hold cards. */
+export function robberNeighbors(state: HasBoard, playerId: string): string[] {
+  const tile = state.board.tiles.find((t) => t.hasRobber);
+  if (!tile) return [];
+  const owners = hexVertexIds(tile.coord)
+    .map((v) => state.board.buildings[v]?.playerId)
+    .filter((id): id is string => id !== undefined && id !== playerId);
+  return Array.from(new Set(owners));
 }
 
 // ── Bank / Port trading ───────────────────────────────────────────────────────
 
 /** Returns the best trade ratio a player has for a given resource. */
 export function tradeRatioForResource(
-  state: GameState,
+  state: HasBoard,
   playerId: string,
   resource: ResourceType
 ): number {
@@ -201,7 +199,7 @@ export function tradeRatioForResource(
 // ── Victory points ────────────────────────────────────────────────────────────
 
 /** Total VP for a player (including hidden VP dev cards). */
-export function calculateVP(state: GameState, player: Player): number {
+export function calculateVP(state: HasBoard, player: Player): number {
   let vp = 0;
 
   for (const building of Object.values(state.board.buildings)) {
@@ -212,8 +210,10 @@ export function calculateVP(state: GameState, player: Player): number {
   if (player.hasLargestArmy) vp += 2;
   if (player.hasLongestRoad) vp += 2;
 
-  vp += player.devCards.filter((c) => c === "victoryPoint").length;
-  vp += player.devCardsPlayed.filter((c) => c === "victoryPoint").length;
+  // VP cards count from the moment they are bought.
+  for (const cards of [player.devCards, player.devCardsBoughtThisTurn]) {
+    vp += cards.filter((c) => c === "victoryPoint").length;
+  }
 
   return vp;
 }

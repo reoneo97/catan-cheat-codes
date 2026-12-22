@@ -40,13 +40,13 @@ colonist.io DOM
 
 `content.js` is plain JS (not transpiled) because it runs inside the colonist.io page context. The popup is React + Vite.
 
-**Key selectors in `content.js`:** `CHAT_CONTAINER_SELECTOR` and `MESSAGE_ROW_SELECTOR` target the colonist.io game log. If parsing breaks, these need updating — inspect the live DOM in DevTools to find the current selectors.
+**Key selector in `content.js`:** `CHAT_CONTAINER_SELECTOR` targets the colonist.io game log. If parsing breaks, inspect the live DOM in DevTools and update it.
 
-**Data flow:** content.js → `chrome.storage.local` → popup React state via `chrome.storage.onChanged`. Reset is triggered by the popup sending a `RESET` message to the content script via `chrome.tabs.sendMessage`.
+**Data flow:** content.js → `chrome.storage.local` → popup React state via `chrome.storage.onChanged`. To reset, the popup clears storage; content.js also listens to `chrome.storage.onChanged` and clears its totals.
 
 ---
 
-## catan-clone/ — Full-stack Catan
+## my-catan/ — Full-stack Catan
 
 See `my-catan/CLAUDE.md` for the full architecture, game phases, socket events, implemented features, and instructions for adding new actions.
 
@@ -55,12 +55,13 @@ See `my-catan/CLAUDE.md` for the full architecture, game phases, socket events, 
 ```bash
 cd my-catan
 npm install                          # install all workspaces
-npm run dev                          # server (:3001) + client (:5173) concurrently
-npm run dev -w @catan/server         # server only
-npm run dev -w @catan/client         # client only
+npm run dev                          # shared (watch) + server (:3001) + client (:5173) concurrently
+npm run dev -w @hexlands/server         # server only
+npm run dev -w @hexlands/client         # client only
+npm test                             # shared (rules, layouts, random full games) + server
 npm run build                        # build all packages (shared → server → client, in order)
 ```
 
 ### Package dependency order
 
-`@catan/shared` must be built before `@catan/server` and `@catan/client` since both import from it. The root `build` script handles this order.
+`@hexlands/shared` must be built before `@hexlands/server` and `@hexlands/client` since both import from it. The root `build` script handles this order.

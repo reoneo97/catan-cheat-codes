@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
-import { Routes, Route, useParams, useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Navigate, Routes, Route, useParams, useNavigate } from "react-router-dom";
 import type { ClientGameState } from "@hexlands/shared";
-import { LAYOUTS } from "@hexlands/shared";
+import { LAYOUTS, RESOURCE_TYPES } from "@hexlands/shared";
 import { useGameStore } from "./store.js";
+import { PLAYER_COLOR, RESOURCE_EMOJI } from "./theme.js";
 import { BoardView } from "./components/Board.js";
 import { PlayerPanel } from "./components/PlayerPanel.js";
 import { TipOfTheDay } from "./components/TipOfTheDay.js";
@@ -10,10 +11,6 @@ import { FlyingResourcesOverlay } from "./components/FlyingResourcesOverlay.js";
 import { TradeOfferOverlay } from "./components/TradeOfferOverlay.js";
 import { Tutorial } from "./components/Tutorial.js";
 import "./App.css";
-
-const PLAYER_COLOR: Record<string, string> = {
-  red: "#e74c3c", blue: "#2980b9", green: "#27ae60", orange: "#e67e22",
-};
 
 // ── Join form (shown at / with no saved state) ────────────────────────────────
 
@@ -29,7 +26,7 @@ function JoinForm({ defaultRoom }: { defaultRoom: string }) {
     localStorage.setItem("hexlands_name", nameInput);
     localStorage.setItem("hexlands_room", roomInput);
     join(roomInput, nameInput);
-    navigate(`/room/${roomInput}`, { replace: true });
+    navigate(`/room/${encodeURIComponent(roomInput)}`, { replace: true });
   }
 
   return (
@@ -38,12 +35,14 @@ function JoinForm({ defaultRoom }: { defaultRoom: string }) {
       <form onSubmit={handleJoin} className="lobby-form">
         <input
           placeholder="Your name"
+          maxLength={32}
           value={nameInput}
           onChange={(e) => setNameInput(e.target.value)}
           required
         />
         <input
           placeholder="Room ID"
+          maxLength={64}
           value={roomInput}
           onChange={(e) => setRoomInput(e.target.value)}
           required
@@ -66,18 +65,18 @@ function JoinForm({ defaultRoom }: { defaultRoom: string }) {
 function WaitingRoom() {
   const { roomId, playerName, connected, waitingPlayers, startGame, setLayout, selectedLayoutId, leave } = useGameStore();
   const navigate = useNavigate();
-  const shareUrl = `${window.location.origin}/room/${roomId}`;
+  const shareUrl = `${window.location.origin}/room/${encodeURIComponent(roomId)}`;
+  const maxPlayers = LAYOUTS[selectedLayoutId].players.max;
   const [copied, setCopied] = useState(false);
 
   function handleLeave() {
     leave();
-    localStorage.removeItem("hexlands_room");
     navigate("/", { replace: true });
   }
 
   function handleCopy() {
-    navigator.clipboard.writeText(shareUrl);
-    setCopied(true);
+    // Clipboard access is missing on plain-http origins; the link stays selectable.
+    navigator.clipboard?.writeText(shareUrl).then(() => setCopied(true), () => undefined);
     setTimeout(() => setCopied(false), 2000);
   }
 
@@ -104,7 +103,7 @@ function WaitingRoom() {
       </div>
 
       <div className="room-card">
-        <div className="room-label">Players ({waitingPlayers.length} / 4)</div>
+        <div className="room-label">Players ({waitingPlayers.length} / {maxPlayers})</div>
         <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
           {waitingPlayers.map((p) => (
             <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -165,7 +164,7 @@ function WaitingRoom() {
         </button>
       </div>
 
-      <p style={{ fontSize: 12, color: "#555" }}>Need 2–4 players to start.</p>
+      <p style={{ fontSize: 12, color: "#555" }}>Need 2–{maxPlayers} players to start.</p>
       <TipOfTheDay />
     </div>
   );
@@ -175,10 +174,6 @@ function WaitingRoom() {
 
 type GameOverTab = "results" | "resources" | "devcards";
 
-const RESOURCE_EMOJI: Record<string, string> = {
-  wood: "🌲", brick: "🧱", wheat: "🌾", ore: "⛰️", sheep: "🐑",
-};
-const RESOURCE_TYPES_LIST = ["wood", "brick", "wheat", "ore", "sheep"] as const;
 const DEV_CARD_EMOJI: Record<string, string> = {
   knight: "⚔️", roadBuilding: "🛤️", yearOfPlenty: "+2", monopoly: "↺", victoryPoint: "★",
 };
@@ -234,10 +229,6 @@ function ResultsTab({ state }: { state: ClientGameState }) {
     </>
   );
 }
-
-const PLAYER_COLORS_CHART: Record<string, string> = {
-  red: "#e74c3c", blue: "#2980b9", green: "#27ae60", orange: "#e67e22",
-};
 
 function ResourceLineChart({ state }: { state: ClientGameState }) {
   const { history, players } = state;
@@ -313,7 +304,7 @@ function ResourceLineChart({ state }: { state: ClientGameState }) {
 
       {/* Player lines */}
       {players.map((p) => {
-        const color = PLAYER_COLORS_CHART[p.color] ?? "#aaa";
+        const color = PLAYER_COLOR[p.color] ?? "#aaa";
         const points = snapshots
           .map((s) => `${xScale(s.turn)},${yScale((s.gained as Record<string, number>)[p.id] ?? 0)}`)
           .join(" ");
@@ -328,7 +319,7 @@ function ResourceLineChart({ state }: { state: ClientGameState }) {
       {buildEvents.map((ev, i) => {
         const p = players.find((pl) => pl.id === ev.playerId);
         if (!p) return null;
-        const color = PLAYER_COLORS_CHART[p.color] ?? "#aaa";
+        const color = PLAYER_COLOR[p.color] ?? "#aaa";
         // Find closest preceding or equal snapshot
         const snap = [...snapshots].reverse().find((s) => s.turn <= ev.turn) ?? snapshots[0];
         const gained = (snap.gained as Record<string, number>)[ev.playerId] ?? 0;
@@ -348,7 +339,7 @@ function ResourceLineChart({ state }: { state: ClientGameState }) {
 
       {/* Legend */}
       {players.map((p, i) => {
-        const color = PLAYER_COLORS_CHART[p.color] ?? "#aaa";
+        const color = PLAYER_COLOR[p.color] ?? "#aaa";
         const cols = 2;
         const col = i % cols;
         const row = Math.floor(i / cols);
@@ -377,7 +368,7 @@ function ResourcesTab({ state }: { state: ClientGameState }) {
         <thead>
           <tr style={{ borderBottom: "1px solid #30363d" }}>
             <th style={{ textAlign: "left", padding: "4px 6px", color: "#555", fontWeight: 600 }}>Player</th>
-            {RESOURCE_TYPES_LIST.map((r) => (
+            {RESOURCE_TYPES.map((r) => (
               <th key={r} style={{ padding: "4px 4px", color: "#888" }} title={r}>{RESOURCE_EMOJI[r]}</th>
             ))}
             <th style={{ padding: "4px 6px", color: "#555" }}>Stolen↓</th>
@@ -393,7 +384,7 @@ function ResourcesTab({ state }: { state: ClientGameState }) {
                 <td style={{ padding: "5px 6px", color: PLAYER_COLOR[p.color], fontWeight: 600, whiteSpace: "nowrap" }}>
                   {p.name}
                 </td>
-                {RESOURCE_TYPES_LIST.map((r) => (
+                {RESOURCE_TYPES.map((r) => (
                   <td key={r} style={{ padding: "5px 4px", textAlign: "center" }}>
                     <div style={{ color: "#4ade80", fontSize: 10 }}>+{gained?.[r] ?? 0}</div>
                     <div style={{ color: "#f87171", fontSize: 10 }}>−{spent?.[r] ?? 0}</div>
@@ -520,8 +511,7 @@ function GameOverScreen({ state }: { state: ClientGameState }) {
 
 function RoomPage() {
   const { roomId: urlRoomId = "" } = useParams<{ roomId: string }>();
-  const { join, leave, gameState, roomId, connected, error, clearError } = useGameStore();
-  const navigate = useNavigate();
+  const { join, gameState, roomId, connected, error, clearError } = useGameStore();
 
   const savedName = localStorage.getItem("hexlands_name");
   const savedRoom = localStorage.getItem("hexlands_room");
@@ -534,31 +524,14 @@ function RoomPage() {
     }
   }, []);
 
-  // Disconnect guard: if connection drops after being established, redirect home
-  const wasConnected = useRef(false);
-  const [disconnecting, setDisconnecting] = useState(false);
-  useEffect(() => {
-    if (connected) {
-      wasConnected.current = true;
-      setDisconnecting(false);
-      return;
-    }
-    if (!wasConnected.current) return; // haven't connected yet on this page
-    setDisconnecting(true);
-    const t = setTimeout(() => {
-      leave();
-      navigate("/", { replace: true });
-    }, 3000);
-    return () => clearTimeout(t);
-  }, [connected]);
-
   if (!isJoined) {
     return <JoinForm defaultRoom={urlRoomId} />;
   }
 
-  const disconnectBanner = disconnecting && (
+  // The socket retries on its own and rejoins the room (see store.ts).
+  const disconnectBanner = !connected && gameState && (
     <div className="error-banner">
-      ⚡ Connection lost — returning to lobby…
+      ⚡ Connection lost — reconnecting…
     </div>
   );
 
@@ -611,23 +584,12 @@ function RoomPage() {
 // ── Root page ─────────────────────────────────────────────────────────────────
 
 function RootPage() {
-  const { roomId, gameState } = useGameStore();
-  const navigate = useNavigate();
+  const { roomId } = useGameStore();
+  const savedRoom = localStorage.getItem("hexlands_name") && localStorage.getItem("hexlands_room");
 
-  // Restore session if we have saved credentials
-  useEffect(() => {
-    const savedName = localStorage.getItem("hexlands_name");
-    const savedRoom = localStorage.getItem("hexlands_room");
-    if (savedName && savedRoom) {
-      navigate(`/room/${savedRoom}`, { replace: true });
-    }
-  }, []);
-
-  if (roomId || gameState) {
-    navigate(`/room/${roomId}`, { replace: true });
-    return null;
-  }
-
+  // Go back to the current room, or restore the last session
+  const target = roomId || savedRoom;
+  if (target) return <Navigate to={`/room/${encodeURIComponent(target)}`} replace />;
   return <JoinForm defaultRoom="" />;
 }
 

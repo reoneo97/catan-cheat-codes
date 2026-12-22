@@ -1,9 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useGameStore } from "../store.js";
-
-const PLAYER_COLOR: Record<string, string> = {
-  red: "#e74c3c", blue: "#2980b9", green: "#27ae60", orange: "#e67e22",
-};
+import { PLAYER_COLOR } from "../theme.js";
 
 export function ChatPanel() {
   const { chatMessages, sendChat } = useGameStore();

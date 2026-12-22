@@ -14,6 +14,8 @@
  * 6. Define `ports` — each port references a coastal hex by coord and specifies
  *    which two vertex indices (0–5, clockwise from top) face the sea.
  * 7. Add your layout to the `LAYOUTS` map at the bottom of this file.
+ * 8. Run `npm test`. Every registered layout is checked for mismatched counts,
+ *    inland ports and overlapping ports.
  *
  * ── CUBE COORDINATE CHEAT SHEET ──────────────────────────────────────────────
  *
@@ -44,7 +46,7 @@ import type { BoardLayout } from "./types.js";
 
 export const STANDARD_LAYOUT: BoardLayout = {
   id: "standard",
-  label: "Standard (3–4 Players)",
+  label: "Standard (2–4 Players)",
   players: { min: 2, max: 4 },
 
   // Classic 19-hex diamond shape (radius 2)
@@ -97,7 +99,7 @@ export const STANDARD_LAYOUT: BoardLayout = {
 
 export const LARGE_MAP_LAYOUT: BoardLayout = {
   id: "largemap",
-  label: "Large Map (5–6 Players)",
+  label: "Large Map (3–6 Players)",
   players: { min: 3, max: 6 },
 
   // 30-hex shape: rows of 3-4-5-6-5-4-3
@@ -154,12 +156,16 @@ export const LARGE_MAP_LAYOUT: BoardLayout = {
     { hex: { q:  2, r:  0, s: -2 }, vertexIndices: [1, 2], resource: "sheep"   },
     // SE / S coast
     { hex: { q:  1, r:  1, s: -2 }, vertexIndices: [2, 3], resource: "generic" },
-    { hex: { q:  0, r:  2, s: -2 }, vertexIndices: [3, 4], resource: "brick"   },
+    { hex: { q:  0, r:  2, s: -2 }, vertexIndices: [2, 3], resource: "brick"   },
     { hex: { q: -1, r:  3, s: -2 }, vertexIndices: [3, 4], resource: "generic" },
     // SW / W coast
     { hex: { q: -2, r:  3, s: -1 }, vertexIndices: [3, 4], resource: "wood"    },
     { hex: { q: -3, r:  2, s:  1 }, vertexIndices: [4, 5], resource: "generic" },
   ],
+
+  // Component counts from the 5–6 player extension
+  bankPerResource: 24,
+  devCardCounts: { knight: 20, roadBuilding: 3, yearOfPlenty: 3, monopoly: 3, victoryPoint: 5 },
 };
 
 // ── Layout registry ───────────────────────────────────────────────────────────

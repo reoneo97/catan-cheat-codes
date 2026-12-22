@@ -1,25 +1,14 @@
 import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
-import type { ClientGameState, Player, ResourceType } from "@hexlands/shared";
+import type { ClientGameState, ClientPlayer } from "@hexlands/shared";
 import { RESOURCE_TYPES, longestRoad } from "@hexlands/shared";
 import { useGameStore } from "../store.js";
+import { PLAYER_COLOR, RESOURCE_EMOJI } from "../theme.js";
 import { TradePanel } from "./TradePanel.js";
 import { DevCardPanel } from "./DevCardPanel.js";
 import { DiceDisplay } from "./DiceDisplay.js";
 import { HelpModal } from "./HelpModal.js";
 import { ChatPanel } from "./ChatPanel.js";
-
-const RESOURCE_EMOJI_MAP: Record<ResourceType, string> = {
-  wood: "🌲", brick: "🧱", wheat: "🌾", ore: "⛰️", sheep: "🐑",
-};
-
-const RESOURCE_EMOJI: Record<ResourceType, string> = {
-  wood: "🌲", brick: "🧱", wheat: "🌾", ore: "⛰️", sheep: "🐑",
-};
-
-const PLAYER_COLOR: Record<string, string> = {
-  red: "#e74c3c", blue: "#2980b9", green: "#27ae60", orange: "#e67e22",
-};
 
 type GainToast = { id: number; label: string; x: number };
 
@@ -75,10 +64,10 @@ function ResourceGainOverlay({ resources }: { resources: Record<string, number> 
   );
 }
 
-function ResourceHand({ resources, isMe }: { resources: Record<string, number>; isMe: boolean }) {
+function ResourceHand({ player, isMe }: { player: ClientPlayer; isMe: boolean }) {
+  const { resources, resourceCount } = player;
   if (!isMe) {
-    const total = RESOURCE_TYPES.reduce((s, r) => s + (resources[r] ?? 0), 0);
-    return <span style={{ color: "#aaa" }}>{total} cards</span>;
+    return <span style={{ color: "#aaa" }}>{resourceCount} cards</span>;
   }
   return (
     <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
@@ -115,7 +104,7 @@ function ResourceHand({ resources, isMe }: { resources: Record<string, number>; 
   );
 }
 
-function PlayerCard({ player, state }: { player: Player; state: ClientGameState }) {
+function PlayerCard({ player, state }: { player: ClientPlayer; state: ClientGameState }) {
   const { setHoveredRoadPlayer } = useGameStore();
   const isMe = player.id === state.myPlayerId;
   const isCurrentPlayer = state.players[state.currentPlayerIndex]?.id === player.id;
@@ -139,6 +128,7 @@ function PlayerCard({ player, state }: { player: Player; state: ClientGameState 
         <strong style={{ color: PLAYER_COLOR[player.color] }}>
           {player.name}
           {isMe ? " (you)" : ""}
+          {player.connected ? "" : " (offline)"}
         </strong>
         {isCurrentPlayer && (
           <span style={{ fontSize: 10, background: "#f0c040", color: "#1a1a1a", borderRadius: 4, padding: "1px 5px", fontWeight: "bold", marginLeft: 6 }}>
@@ -150,7 +140,7 @@ function PlayerCard({ player, state }: { player: Player; state: ClientGameState 
         </span>
       </div>
       <div data-player-resources={player.id}>
-        <ResourceHand resources={player.resources} isMe={isMe} />
+        <ResourceHand player={player} isMe={isMe} />
       </div>
       <div style={{ display: "flex", gap: 12, marginTop: 8, flexWrap: "wrap", alignItems: "center" }}>
         {[
@@ -181,7 +171,7 @@ function PlayerCard({ player, state }: { player: Player; state: ClientGameState 
             color: player.hasLongestRoad ? "#38bdf8" : "#ccc",
             minWidth: 16, textAlign: "center",
           }}>
-            {longestRoad(state as any, player.id)}
+            {longestRoad(state, player.id)}
           </span>
         </span>
 
@@ -251,7 +241,7 @@ function DevTestPanel() {
             }}
             title={`+1 ${r}`}
           >
-            {RESOURCE_EMOJI_MAP[r]}
+            {RESOURCE_EMOJI[r]}
           </button>
         ))}
       </div>
@@ -263,7 +253,6 @@ export function PlayerPanel({ state }: { state: ClientGameState }) {
   const { sendAction, restartGame, leave } = useGameStore();
   const navigate = useNavigate();
   const myId = state.myPlayerId;
-  const me = state.players.find((p) => p.id === myId);
   const isMyTurn = state.players[state.currentPlayerIndex]?.id === myId;
 
   const [showHelp, setShowHelp] = useState(false);
