@@ -7,9 +7,9 @@
  *   Open colonist.io, start a game, open DevTools > Inspector, and look for:
  *   - The scrollable chat/log container (currently: #game-log-container or .message-feed)
  *   - Individual log message rows (look for divs added on each game event)
- *   Update CHAT_CONTAINER_SELECTOR and MESSAGE_SELECTOR below if needed.
+ *   Update CHAT_CONTAINER_SELECTOR below if needed.
  *
- * MESSAGE FORMAT (colonist.io as of 2024):
+ * MESSAGE FORMAT (assumed, not verified against the live site):
  *   Resource gain:  "<PlayerName> received: [resource images]"
  *   Dice roll:      "<PlayerName> rolled: X + Y = Z"
  *   Robber steal:   "<PlayerName> stole from <PlayerName2>"
@@ -22,7 +22,6 @@
 // ── Selectors ────────────────────────────────────────────────────────────────
 // These target the game log panel. Verify in DevTools if messages aren't parsed.
 const CHAT_CONTAINER_SELECTOR = "#game-log-container";
-const MESSAGE_ROW_SELECTOR = ".message-feed-item, .log-message, [class*='message']";
 
 // ── Resource aliases ──────────────────────────────────────────────────────────
 // Maps various text/alt/class representations to canonical resource names.
@@ -49,6 +48,19 @@ function initPlayer(name) {
 // ── Parsing ───────────────────────────────────────────────────────────────────
 
 /**
+ * Resource named by an image's alt text or file name, e.g. "Lumber" or
+ * "card_lumber.3f2a.svg".
+ */
+function resourceFromImage(img) {
+  const file = (img.src || "").split("/").pop();
+  for (const text of [img.alt || "", file]) {
+    const word = text.toLowerCase().split(/[^a-z]+/).find((w) => Object.hasOwn(RESOURCE_ALIASES, w));
+    if (word) return RESOURCE_ALIASES[word];
+  }
+  return null;
+}
+
+/**
  * Extract resource counts from a message DOM node.
  * colonist.io uses <img> tags with alt text or src paths containing the resource name.
  * Returns { wood: n, brick: n, ... } or null if not a resource gain message.
@@ -70,11 +82,7 @@ function parseResourceMessage(node) {
 
   const imgs = node.querySelectorAll("img");
   imgs.forEach((img) => {
-    const alt = (img.alt || "").toLowerCase();
-    const src = (img.src || "").toLowerCase();
-    // Try alt text first, fall back to src filename
-    const raw = alt || src.split("/").pop().replace(/\.[^.]+$/, "");
-    const canonical = RESOURCE_ALIASES[raw];
+    const canonical = resourceFromImage(img);
     if (canonical) {
       gains[canonical]++;
       foundAny = true;
@@ -142,10 +150,20 @@ function loadState() {
   });
 }
 
+// The popup resets by clearing storage, which works from any tab.
+chrome.storage.onChanged.addListener((changes) => {
+  if (changes.resourceTotals) resourceTotals = changes.resourceTotals.newValue || {};
+});
+
 // ── Observer ──────────────────────────────────────────────────────────────────
 
+let observer = null;
+let observedContainer = null;
+
 function attachObserver(container) {
-  const observer = new MutationObserver((mutations) => {
+  observer?.disconnect();
+  observedContainer = container;
+  observer = new MutationObserver((mutations) => {
     mutations.forEach((mutation) => {
       mutation.addedNodes.forEach((node) => {
         if (node.nodeType === Node.ELEMENT_NODE) {
@@ -160,32 +178,16 @@ function attachObserver(container) {
 }
 
 /**
- * colonist.io loads the game log asynchronously after the page loads.
- * Poll until the container appears, then attach the observer.
+ * colonist.io creates the game log after the page loads and replaces it for each
+ * new game without a page load, so keep checking for a new one.
  */
-function waitForChatContainer() {
+function checkForContainer() {
   const container = document.querySelector(CHAT_CONTAINER_SELECTOR);
-  if (container) {
-    attachObserver(container);
-    return;
-  }
-  // Retry every 500ms — game log typically appears within a few seconds
-  setTimeout(waitForChatContainer, 500);
+  if (container && container !== observedContainer) attachObserver(container);
 }
 
 // ── Init ──────────────────────────────────────────────────────────────────────
 
 loadState();
-waitForChatContainer();
-
-// Expose reset for popup to call if needed
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg.type === "RESET") {
-    resourceTotals = {};
-    persistState();
-    sendResponse({ ok: true });
-  }
-  if (msg.type === "GET_STATE") {
-    sendResponse({ resourceTotals });
-  }
-});
+checkForContainer();
+setInterval(checkForContainer, 500);
