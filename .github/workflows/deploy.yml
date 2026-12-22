@@ -9,10 +9,17 @@ on:
   workflow_dispatch:
 
 jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+
   # ── Deploy server to Fly.io ─────────────────────────────────────────────────
   deploy-server:
     name: Deploy server (Fly.io)
+    needs: check
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: my-catan # also the Docker build context
 
     steps:
       - uses: actions/checkout@v4
@@ -20,13 +27,14 @@ jobs:
       - uses: superfly/flyctl-actions/setup-flyctl@master
 
       - name: Deploy to Fly.io
-        run: flyctl deploy --remote-only --config my-catan/fly.toml
+        run: flyctl deploy --remote-only
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
 
   # ── Deploy client to Cloudflare Pages ──────────────────────────────────────
   deploy-client:
     name: Deploy client (Cloudflare Pages)
+    needs: check
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -37,7 +45,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: my-catan/package-lock.json
 
@@ -45,10 +53,10 @@ jobs:
         run: npm ci
 
       - name: Build shared
-        run: npm run build -w @catan/shared
+        run: npm run build -w @hexlands/shared
 
       - name: Build client
-        run: npm run build -w @catan/client
+        run: npm run build -w @hexlands/client
         env:
           VITE_SERVER_URL: ${{ secrets.VITE_SERVER_URL }}
 
@@ -57,4 +65,5 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: my-catan
           command: pages deploy packages/client/dist --project-name=catan-client --branch=main

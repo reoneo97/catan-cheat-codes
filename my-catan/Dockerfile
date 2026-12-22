@@ -1,5 +1,5 @@
 # ── Build stage ────────────────────────────────────────────────────────────────
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 WORKDIR /app
 
 # Copy workspace manifests first (better layer caching)
@@ -14,10 +14,10 @@ RUN npm ci
 COPY packages/shared/ ./packages/shared/
 COPY packages/server/ ./packages/server/
 
-RUN npm run build -w @catan/shared && npm run build -w @catan/server
+RUN npm run build -w @hexlands/shared && npm run build -w @hexlands/server
 
 # ── Runtime stage ──────────────────────────────────────────────────────────────
-FROM node:20-alpine AS runtime
+FROM node:22-alpine AS runtime
 WORKDIR /app
 
 # Re-install production deps only (workspace symlinks are re-created by npm ci)

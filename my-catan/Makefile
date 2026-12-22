@@ -1,21 +1,19 @@
-.PHONY: install build dev start clean
+.PHONY: install build test dev start clean
 
 install:
 	npm install
 
 build: install
-	npm run build -w @catan/shared
-	npm run build -w @catan/server
-	npm run build -w @catan/client
+	npm run build
 
-dev: packages/shared/dist/index.js
+test: install
+	npm test
+
+dev: install
 	npm run dev
 
-packages/shared/dist/index.js: install
-	npm run build -w @catan/shared
-
 start: build
-	npm run start -w @catan/server
+	npm run start -w @hexlands/server
 
 clean:
 	rm -rf packages/shared/dist packages/server/dist packages/client/dist

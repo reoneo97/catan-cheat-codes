@@ -2,15 +2,17 @@ name: CI
 
 on:
   push:
-    branches: [master]
-    paths: ["my-catan/**"]
+    branches-ignore: [master] # deploy.yml runs these checks on master
+    paths: ["my-catan/**", ".github/workflows/**"]
+  # Called by deploy.yml, which only deploys if this passes
+  workflow_call:
   pull_request:
     branches: [master]
     paths: ["my-catan/**"]
 
 jobs:
   build:
-    name: Type-check & build
+    name: Build & test
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -21,21 +23,15 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: my-catan/package-lock.json
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Build shared
-        run: npm run build -w @catan/shared
+      - name: Build all packages (shared → server → client)
+        run: npm run build
 
-      - name: Build server
-        run: npm run build -w @catan/server
-
-      - name: Build client
-        run: npm run build -w @catan/client
-        env:
-          # Use a placeholder URL for CI — real URL is set in deploy workflow
-          VITE_SERVER_URL: https://catan-server-app.fly.dev
+      - name: Test
+        run: npm test

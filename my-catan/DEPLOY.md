@@ -51,7 +51,7 @@ fly deploy                    # first manual deploy to verify it works
 
 In the Cloudflare dashboard, create a new Pages project connected to your GitHub repo with:
 
-- **Build command:** `cd my-catan && npm ci && npm run build -w @catan/shared && npm run build -w @catan/client`
+- **Build command:** `cd my-catan && npm ci && npm run build -w @hexlands/shared && npm run build -w @hexlands/client`
 - **Build output directory:** `my-catan/packages/client/dist`
 - **Environment variable:** `VITE_SERVER_URL=https://catan-server-app.fly.dev`
 
@@ -76,8 +76,8 @@ Two workflows in `.github/workflows/`:
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `ci.yml` | Every push | Install, build shared + server + client, type-check |
-| `deploy.yml` | Push to `master` (paths: `my-catan/**`) or manual | Deploy server to Fly.io, deploy client to Cloudflare Pages |
+| `ci.yml` | Pushes and pull requests touching `my-catan/**` | Install, build, type-check, test |
+| `deploy.yml` | Push to `master` (paths: `my-catan/**`) or manual | Run `ci.yml`; if it passes, deploy server to Fly.io and client to Cloudflare Pages |
 
 After the one-time setup, every push to `master` deploys automatically.
 
@@ -89,6 +89,7 @@ After the one-time setup, every push to `master` deploys automatically.
 |---|---|---|---|
 | `VITE_SERVER_URL` | client | Build-time env (Vite bakes it into the JS bundle) | `""` (uses Vite proxy) |
 | `ALLOWED_ORIGIN` | server | Runtime env / Fly.io secret | `"http://localhost:5173"` |
+| `REDIS_URL` | server | Fly.io secret (optional; games survive restarts) | unset (in-memory only) |
 | `PORT` | server | Runtime env / fly.toml | `3001` |
 
 ---
@@ -101,7 +102,7 @@ Create `packages/client/.env.local` (gitignored by Vite automatically):
 VITE_SERVER_URL=https://catan-server-app.fly.dev
 ```
 
-Then run `npm run dev -w @catan/client`. The client will connect to the live server instead of the local one.
+Then run `npm run dev -w @hexlands/client`. The client will connect to the live server instead of the local one.
 
 ---
 
@@ -109,7 +110,7 @@ Then run `npm run dev -w @catan/client`. The client will connect to the live ser
 
 The `Dockerfile` is a multi-stage build:
 
-1. **Builder stage** — installs all workspace deps, builds `@catan/shared` then `@catan/server`
+1. **Builder stage** — installs all workspace deps, builds `@hexlands/shared` then `@hexlands/server`
 2. **Runtime stage** — installs production deps only, copies compiled `dist/` from builder
 
 ```bash
