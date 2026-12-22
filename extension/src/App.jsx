@@ -57,9 +57,9 @@ export default function App() {
     (a, b) => playerTotal(totals[b]) - playerTotal(totals[a])
   );
 
-  // content.js watches storage, so clearing it also resets the running totals.
+  // content.js watches resetAt and clears its running totals.
   const handleReset = useCallback(() => {
-    chrome.storage.local.set({ resourceTotals: {} });
+    chrome.storage.local.set({ resourceTotals: {}, resetAt: Date.now() });
   }, []);
 
   return (

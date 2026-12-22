@@ -33,16 +33,16 @@ After rebuilding, reload the extension at `chrome://extensions` and refresh the 
 ```
 colonist.io DOM
   └── public/content.js   (MutationObserver — vanilla JS, no build step)
-        └── parses "PlayerName received: [resources]" log messages
+        └── parses log rows such as "PlayerName got [card images]"
               └── chrome.storage.local
                     └── src/App.jsx   (React popup — chrome.storage.onChanged)
 ```
 
 `content.js` is plain JS (not transpiled) because it runs inside the colonist.io page context. The popup is React + Vite.
 
-**Key selector in `content.js`:** `CHAT_CONTAINER_SELECTOR` targets the colonist.io game log. If parsing breaks, inspect the live DOM in DevTools and update it.
+**If tracking breaks:** `ROW_SELECTOR` and `GAIN_PATTERNS` in `content.js` match colonist.io's log rows and sentences. The log is a virtual list that re-adds rows on scroll, so rows are counted once by `data-index`. See the comment at the top of the file.
 
-**Data flow:** content.js → `chrome.storage.local` → popup React state via `chrome.storage.onChanged`. To reset, the popup clears storage; content.js also listens to `chrome.storage.onChanged` and clears its totals.
+**Data flow:** content.js → `chrome.storage.local` → popup React state via `chrome.storage.onChanged`. To reset, the popup sets `resetAt` in storage; content.js listens for that key only, never for its own writes.
 
 ---
 

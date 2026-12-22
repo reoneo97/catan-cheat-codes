@@ -58,7 +58,7 @@ extension/
 ```
 colonist.io DOM
   └── content.js (MutationObserver)
-        └── parses "PlayerName received: [resources]" messages
+        └── parses log rows such as "PlayerName got [card images]"
               └── chrome.storage.local
                     └── React popup (chrome.storage.onChanged)
                           └── re-renders resource table
@@ -66,9 +66,13 @@ colonist.io DOM
 
 `content.js` stays vanilla JS because it runs inside the colonist.io page context and only needs DOM access. The popup is React + Vite so the UI is easy to extend.
 
-### Adjusting selectors
+### What is counted
 
-If messages stop being parsed, the colonist.io DOM may have changed. Open DevTools on colonist.io, inspect the game log panel, and update `CHAT_CONTAINER_SELECTOR` at the top of `public/content.js` to match the current selector.
+Cards gained from dice rolls, starting settlements, Year of Plenty and gold tiles. Trades, steals, Monopoly, discards and spending are not counted, so the totals are resources collected, not current hands. colonist.io must be set to English.
+
+### If tracking stops working
+
+colonist.io may have changed its page. Inspect a game log row in DevTools and update `ROW_SELECTOR` or `GAIN_PATTERNS` at the top of `public/content.js`.
 
 ## Publishing to the Chrome Web Store
 
