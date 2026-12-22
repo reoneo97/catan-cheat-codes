@@ -6,8 +6,7 @@
  * shape from board.landHexes rather than a hardcoded global.
  */
 
-import type { Board, BoardLayout, CubeCoord, Port, ResourceType, TerrainType, Tile, VertexId } from "./types.js";
-import { RESOURCE_TYPES } from "./types.js";
+import type { Board, BoardLayout, CubeCoord, Port, TerrainType, Tile, VertexId } from "./types.js";
 import { cubeAdd, cubeKey, edgeId, hexVertexIds, CUBE_DIRECTIONS } from "./hex.js";
 
 // ── Fisher-Yates shuffle ──────────────────────────────────────────────────────
@@ -26,8 +25,6 @@ function shuffle<T>(arr: T[]): T[] {
 /**
  * Returns true if no two "red" numbers (6 or 8) are on adjacent hexes,
  * and no two extreme numbers (2 or 12) are on adjacent hexes.
- * These are the standard fair-play constraints used by virtually every
- * digital Catan implementation.
  */
 function hasValidNumberPlacement(tiles: Tile[]): boolean {
   const byKey = new Map(tiles.map((t) => [cubeKey(t.coord), t]));
@@ -48,11 +45,9 @@ function hasValidNumberPlacement(tiles: Tile[]): boolean {
 
 // ── Board generation ──────────────────────────────────────────────────────────
 
-<<<<<<< HEAD:catan-clone/packages/shared/src/board.ts
 /**
  * Generate a randomised Board from a layout definition.
- * Retries until number placement satisfies adjacency constraints.
- * In practice this converges in < 20 attempts on average.
+ * Retries until number placement satisfies adjacency fairness constraints.
  */
 export function generateBoard(layout: BoardLayout): Board {
   let tiles: Tile[] = [];
@@ -63,7 +58,7 @@ export function generateBoard(layout: BoardLayout): Board {
     let numberIndex = 0;
 
     const candidate: Tile[] = layout.landHexes.map((coord, i) => {
-      const terrain = terrains[i];
+      const terrain = terrains[i] as TerrainType;
       const isDesert = terrain === "desert";
       return {
         coord,
@@ -99,7 +94,7 @@ export function generateBoard(layout: BoardLayout): Board {
 
 // ── Land hex lookups ──────────────────────────────────────────────────────────
 
-/** O(1) land hex lookup keyed by cubeKey. Cached per board. */
+/** O(1) land hex lookup keyed by cubeKey. */
 function makeLandKeySet(landHexes: CubeCoord[]): Set<string> {
   return new Set(landHexes.map(cubeKey));
 }
@@ -140,10 +135,10 @@ export function boardAdjacentVertices(vertexId: VertexId, board: Board): VertexI
 
 /**
  * Edge IDs adjacent to a vertex that are on the board.
- * An edge is on the board if both its hexes are land hexes.
+ * Includes coastal edges (land-sea) since roads can be placed along the coast.
+ * Sea-sea edges are never returned because we only iterate over land hexes.
  */
 export function boardAdjacentEdges(vertexId: VertexId, board: Board): string[] {
-  const landKeySet = makeLandKeySet(board.landHexes);
   const result = new Set<string>();
 
   for (const hex of board.landHexes) {
@@ -151,13 +146,9 @@ export function boardAdjacentEdges(vertexId: VertexId, board: Board): string[] {
     const idx = vIds.indexOf(vertexId);
     if (idx === -1) continue;
 
-    // The two edges of this hex that touch vertex idx
     for (const edgeDir of [idx, (idx + 5) % 6]) {
       const neighbor = cubeAdd(hex, CUBE_DIRECTIONS[edgeDir]);
-      // Only land-to-land edges are valid road positions
-      if (landKeySet.has(cubeKey(neighbor))) {
-        result.add(edgeId(hex, neighbor));
-      }
+      result.add(edgeId(hex, neighbor));
     }
   }
 
@@ -176,6 +167,6 @@ export function portAtVertex(vertexId: VertexId, ports: Port[]): Port | undefine
   return ports.find((p) => p.vertices.includes(vertexId));
 }
 
-// ── Legacy export (for hex.ts STANDARD_LAND_HEXES consumers) ─────────────────
-// Kept for backward compatibility with any direct imports; prefer board.landHexes.
+// ── Legacy export ─────────────────────────────────────────────────────────────
+// Kept for any direct imports; prefer board.landHexes.
 export { STANDARD_LAND_HEXES as LAND_COORDS } from "./hex.js";

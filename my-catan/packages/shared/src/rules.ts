@@ -90,8 +90,8 @@ export function canPlaceRoad(
   const coord1 = parse(h1Key);
   const coord2 = parse(h2Key);
 
-  // Both hexes must be land — roads cannot be placed on coastal edges
-  if (!isLandHex(coord1, board) || !isLandHex(coord2, board)) return false;
+  // At least one hex must be land (coastal edges bordering one sea hex are valid)
+  if (!isLandHex(coord1, board) && !isLandHex(coord2, board)) return false;
 
   const [v1, v2] = edgeVertices(coord1, coord2);
   return [v1, v2].some((v) => vertexConnectsRoadForPlayer(state, playerId, v));

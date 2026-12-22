@@ -7,6 +7,7 @@
 
 import type {
   Action,
+  BoardLayout,
   CubeCoord,
   DevCardType,
   GameHistory,
@@ -26,7 +27,7 @@ import {
   RESOURCE_TYPES,
   VP_TO_WIN,
 } from "./types.js";
-import { generateBoard, tilesForVertex } from "./board.js";
+import { generateBoard, portAtVertex, tilesForVertex } from "./board.js";
 import { cubeKey, hexVertexIds } from "./hex.js";
 import {
   calculateVP,
@@ -116,9 +117,11 @@ function updateLongestRoad(state: GameState): void {
 
     if (road >= LONGEST_ROAD_MIN) {
       if (!currentHolder) {
-        state.longestRoadPlayerId = player.id;
-        player.hasLongestRoad = true;
-        log(state, `${player.name} takes Longest Road!`);
+        if (road >= LONGEST_ROAD_MIN) {
+          state.longestRoadPlayerId = player.id;
+          player.hasLongestRoad = true;
+          log(state, `${player.name} takes Longest Road!`);
+        }
       } else if (currentHolder !== player.id) {
         const holderRoad = longestRoad(state, currentHolder);
         if (road > holderRoad) {
@@ -698,7 +701,7 @@ function stealFrom(state: GameState, thief: Player, victim: Player): void {
 export function createGame(
   gameId: string,
   players: Array<{ id: string; name: string; color: import("./types.js").PlayerColor }>,
-  layout: import("./types.js").BoardLayout
+  layout: BoardLayout
 ): GameState {
   const emptyResources = (): Resources =>
     ({ wood: 0, brick: 0, wheat: 0, ore: 0, sheep: 0 });
@@ -732,11 +735,11 @@ export function createGame(
 
   return {
     id: gameId,
+    layoutId: layout.id,
     phase: "setup",
     turnPhase: "preRoll",
     players: gamePlayers,
     currentPlayerIndex: 0,
-    layoutId: layout.id,
     board: generateBoard(layout),
     dice: null,
     bank: { ...BANK_INITIAL },
